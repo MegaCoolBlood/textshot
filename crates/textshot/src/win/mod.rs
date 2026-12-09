@@ -4,6 +4,7 @@ pub mod capture;
 pub mod clipboard;
 pub mod console;
 pub mod dialogs;
+pub mod duplication;
 pub mod form;
 pub mod hotkey_edit;
 pub mod shell;
