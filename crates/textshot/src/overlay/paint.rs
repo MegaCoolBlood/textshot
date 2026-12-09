@@ -1,6 +1,8 @@
-//! Drawing of the overlay: frozen screenshot, dimming, selection border and size label.
+//! Drawing of the overlay: the picture with its annotations, dimming, selection border, size
+//! label, toolbar and tooltips.
 
 use anyhow::Result;
+use textshot_core::annotation::Annotation;
 use textshot_core::color::Rgba;
 use textshot_core::geometry::{place_label, PointI, RectI};
 use windows::core::w;
@@ -15,6 +17,8 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows_numerics::Vector2;
 
+use super::annot::{Baked, Renderer};
+use super::ui_paint::{Chrome, FlyoutView, ToolbarView};
 use crate::gfx::{color, rect_i, Gfx, Surface};
 
 /// Where the size label is anchored.
@@ -26,18 +30,36 @@ pub enum LabelAnchor {
     Selection,
 }
 
+/// The text of a tooltip and what it points at.
+pub struct Tooltip {
+    pub text: String,
+    pub anchor: RectI,
+    pub toolbar: RectI,
+    pub scale: f32,
+}
+
 pub struct Scene<'a> {
-    pub shot: &'a ID2D1Bitmap1,
+    /// The screenshot with all committed annotations.
+    pub base: &'a ID2D1Bitmap1,
     pub size: (i32, i32),
     pub selection: Option<RectI>,
     pub dim: Rgba,
     pub label: Option<(String, LabelAnchor)>,
+    /// The annotation being drawn or typed.
+    pub preview: Option<&'a Annotation>,
+    /// The blinking text cursor: its rectangle and color.
+    pub caret: Option<(D2D_RECT_F, Rgba)>,
+    pub toolbar: Option<ToolbarView<'a>>,
+    pub flyout: Option<FlyoutView<'a>>,
+    pub tooltip: Option<Tooltip>,
 }
 
 pub struct Painter {
     brush: ID2D1SolidColorBrush,
     label_format: IDWriteTextFormat,
     scale: f32,
+    pub annot: Renderer,
+    chrome: Chrome,
 }
 
 const BORDER: i32 = 2;
@@ -60,6 +82,8 @@ impl Painter {
                 brush,
                 label_format,
                 scale,
+                annot: Renderer::new(gfx)?,
+                chrome: Chrome::new(gfx)?,
             })
         }
     }
@@ -75,20 +99,45 @@ impl Painter {
     /// Draws one frame into the swap chain and presents it.
     pub fn render(&self, gfx: &Gfx, surface: &Surface, scene: &Scene) -> Result<()> {
         let dc = &gfx.dc;
-        let (w, h) = scene.size;
+        // Blur and pixelate read the picture, which is only possible outside a draw session.
+        let baked = match scene.preview {
+            Some(a) => self.annot.bake(gfx, scene.base, a)?,
+            None => None,
+        };
         // SAFETY: all resources belong to the same device; the draw calls are bracketed by
-        // BeginDraw/EndDraw.
-        unsafe {
+        // BeginDraw/EndDraw, which also runs when drawing fails half way.
+        let (drawn, ended) = unsafe {
             dc.SetTarget(&surface.target);
             dc.BeginDraw();
+            let drawn = self.draw_scene(gfx, scene, baked.as_ref());
+            let ended = dc.EndDraw(None, None);
+            dc.SetTarget(None::<&windows::Win32::Graphics::Direct2D::ID2D1Image>);
+            (drawn, ended)
+        };
+        drawn?;
+        ended?;
+        surface.present()
+    }
+
+    fn draw_scene(&self, gfx: &Gfx, scene: &Scene, baked: Option<&Baked>) -> Result<()> {
+        let dc = &gfx.dc;
+        let (w, h) = scene.size;
+        // SAFETY: called between BeginDraw and EndDraw on the UI thread.
+        unsafe {
             dc.DrawBitmap(
-                scene.shot,
+                scene.base,
                 None,
                 1.0,
                 D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
                 None,
                 None,
             );
+            if let Some(a) = scene.preview {
+                self.annot.draw(gfx, a, baked)?;
+            }
+            if let Some((r, c)) = &scene.caret {
+                self.fill(gfx, *r, *c);
+            }
             match scene.selection {
                 None => self.fill(gfx, rect_i(RectI::new(0, 0, w, h)), scene.dim),
                 Some(s) => {
@@ -116,10 +165,19 @@ impl Painter {
             if let Some((text, anchor)) = &scene.label {
                 self.draw_label(gfx, text, *anchor, scene.selection, scene.size)?;
             }
-            dc.EndDraw(None, None)?;
-            dc.SetTarget(None::<&windows::Win32::Graphics::Direct2D::ID2D1Image>);
         }
-        surface.present()
+        if let Some(toolbar) = &scene.toolbar {
+            self.chrome.draw_toolbar(gfx, toolbar)?;
+        }
+        if let Some(flyout) = &scene.flyout {
+            self.chrome.draw_flyout(gfx, flyout)?;
+        }
+        if let Some(t) = &scene.tooltip {
+            let bounds = RectI::new(0, 0, w, h);
+            self.chrome
+                .draw_tooltip(gfx, &t.text, t.anchor, t.toolbar, bounds, t.scale)?;
+        }
+        Ok(())
     }
 
     fn draw_label(

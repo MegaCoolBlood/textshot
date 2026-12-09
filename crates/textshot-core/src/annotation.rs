@@ -187,16 +187,14 @@ pub fn axis_lock(a: PointF, b: PointF) -> PointF {
     }
 }
 
-/// The pieces an arrow is drawn from.
+/// The head of an arrow.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ArrowGeometry {
-    /// Where the shaft ends (the base of the head).
-    pub shaft_end: PointF,
     /// The filled triangle: tip, then the two base corners.
     pub head: [PointF; 3],
 }
 
-/// Computes an arrow from `a` (tail) to `b` (tip) whose head scales with the pen `width`.
+/// Computes the head of an arrow from `a` (tail) to `b` (tip); it scales with the pen `width`.
 ///
 /// The head never gets longer than 60 % of the arrow so short arrows stay readable.
 /// Returns `None` for a zero-length arrow.
@@ -211,14 +209,37 @@ pub fn arrow_geometry(a: PointF, b: PointF, width: f32) -> Option<ArrowGeometry>
     let base = PointF::new(b.x - dir.x * head_len, b.y - dir.y * head_len);
     let normal = PointF::new(-dir.y, dir.x);
     Some(ArrowGeometry {
-        // Slightly inside the head so the thick shaft does not poke out of the triangle.
-        shaft_end: PointF::new(b.x - dir.x * head_len * 0.8, b.y - dir.y * head_len * 0.8),
         head: [
             b,
             PointF::new(base.x + normal.x * half_w, base.y + normal.y * half_w),
             PointF::new(base.x - normal.x * half_w, base.y - normal.y * half_w),
         ],
     })
+}
+
+/// The whole arrow as one closed polygon: tail, shaft, head, shaft, tail.
+///
+/// Filling a single polygon blends a translucent pen once; drawing shaft and head separately
+/// would blend their overlap twice. The tail is flat, the shaft never gets wider than the head.
+pub fn arrow_outline(a: PointF, b: PointF, width: f32) -> Option<[PointF; 7]> {
+    let g = arrow_geometry(a, b, width)?;
+    let [tip, left, right] = g.head;
+    let base = PointF::new((left.x + right.x) / 2.0, (left.y + right.y) / 2.0);
+    let half_head = base.distance(left);
+    let normal = PointF::new((left.x - base.x) / half_head, (left.y - base.y) / half_head);
+    let half = (width / 2.0).min(half_head);
+    let side = |p: PointF, sign: f32| {
+        PointF::new(p.x + normal.x * half * sign, p.y + normal.y * half * sign)
+    };
+    Some([
+        side(a, 1.0),
+        side(base, 1.0),
+        left,
+        tip,
+        right,
+        side(base, -1.0),
+        side(a, -1.0),
+    ])
 }
 
 /// Collects free-hand points, dropping those closer than `min_distance` to the previous one.
@@ -430,7 +451,28 @@ mod tests {
             (g.head[1].y + g.head[2].y).abs() < 1e-4,
             "head is symmetric"
         );
-        assert!(g.shaft_end.x < 100.0 && g.shaft_end.x > g.head[1].x);
+    }
+
+    #[test]
+    fn arrow_outline_is_one_polygon_around_the_shaft() {
+        let o = arrow_outline(PointF::new(0.0, 0.0), PointF::new(100.0, 0.0), 4.0).unwrap();
+        let near = |p: PointF, x: f32, y: f32| (p.x - x).abs() < 1e-3 && (p.y - y).abs() < 1e-3;
+        assert!(near(o[0], 0.0, 2.0) && near(o[6], 0.0, -2.0), "flat tail");
+        assert!(
+            near(o[1], 84.0, 2.0) && near(o[5], 84.0, -2.0),
+            "shaft meets the head"
+        );
+        assert!(near(o[3], 100.0, 0.0), "tip");
+        assert!(
+            o[2].y > 2.0 && o[4].y < -2.0,
+            "the head is wider than the shaft"
+        );
+    }
+
+    #[test]
+    fn arrow_outline_shaft_never_exceeds_the_head() {
+        let o = arrow_outline(PointF::new(0.0, 0.0), PointF::new(10.0, 0.0), 40.0).unwrap();
+        assert!(o[1].y.abs() <= o[2].y.abs() + 1e-4);
     }
 
     #[test]
