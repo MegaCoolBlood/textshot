@@ -1,11 +1,13 @@
 //! Shell integration: opening folders, files and URLs.
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    FOLDERID_Pictures, SHGetKnownFolderPath, ShellExecuteW, KF_FLAG_DEFAULT,
+    FOLDERID_Pictures, SHGetKnownFolderPath, SHOpenFolderAndSelectItems, SHParseDisplayName,
+    ShellExecuteW, KF_FLAG_DEFAULT,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -34,6 +36,22 @@ pub fn open(target: &str) -> Result<()> {
 
 pub fn open_path(path: &Path) -> Result<()> {
     open(&path.to_string_lossy())
+}
+
+/// Shows `path` selected in an Explorer window. An Explorer window that already shows the
+/// folder is reused.
+pub fn reveal(path: &Path) -> Result<()> {
+    let target = HSTRING::from(path.as_os_str());
+    let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+    // SAFETY: the item id list is released with CoTaskMemFree after its single use.
+    let result = unsafe {
+        SHParseDisplayName(&target, None, &mut pidl, 0, None).and_then(|()| {
+            let r = SHOpenFolderAndSelectItems(pidl, None, 0);
+            CoTaskMemFree(Some(pidl.cast()));
+            r
+        })
+    };
+    result.with_context(|| format!("cannot show {} in Explorer", path.display()))
 }
 
 /// The user's Pictures folder.

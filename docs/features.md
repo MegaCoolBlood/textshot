@@ -44,23 +44,23 @@ implemented **and** verified in the Rust rewrite. "Improvement" items go beyond 
 - [x] Improvement: pixelate (mosaic) tool for safe redaction
 
 ## Output actions
-- [ ] Copy image to clipboard (`Ctrl+C`)
-- [ ] Save image (`Ctrl+S`): dialog, `ScreenShot_NN` numbering, remembers folder and extension, jpg/bmp/gif/png/tif,
-      reveals the file in Explorer unless that folder is already open
-- [ ] Original quirk: saving also OCRs the image into the clipboard -> option `save.copy_ocr_text` (default off)
-- [ ] Open image in the default viewer (`Ctrl+O`)
-- [ ] Copy recognized text (`Ctrl+X`)
-- [ ] Recognize text with options (`Ctrl+T`), with remembered preset
-- [ ] Google search of the recognized text (`Ctrl+F`)
-- [ ] Google Lens (`Ctrl+G`)
-- [ ] Tray: Save Clipboard (save the clipboard image with the save dialog)
-- [ ] Cancel (`Esc`)
+- [x] Copy image to clipboard (`Ctrl+C`)
+- [x] Save image (`Ctrl+S`): dialog, `ScreenShot_NN` numbering, remembers folder and extension, jpg/bmp/gif/png/tif,
+      reveals the file in Explorer (reuses an already open window of that folder)
+- [ ] Original quirk: saving also OCRs the image into the clipboard -> option `save.copy_ocr_text` (default off; implemented, not yet verified)
+- [x] Open image in the default viewer (`Ctrl+O`)
+- [x] Copy recognized text (`Ctrl+X`)
+- [ ] Recognize text with options (`Ctrl+T`), with remembered preset (runs with the stored preset; the dialog follows with the options UI)
+- [x] Search the recognized text (`Ctrl+F`); URL template is configurable
+- [x] Google Lens (`Ctrl+G`): image goes to the clipboard, the Lens page is detected by the foreground window and the image is pasted (no mouse click, no temp file)
+- [x] Tray: Save Clipboard (save the clipboard image with the save dialog)
+- [x] Cancel (`Esc`)
 
 ## OCR
 - [x] Windows built-in OCR backend (default)
 - [x] Tesseract backend: path, language (multi-select `eng+deu`), PSM, OEM, pre-config file, free command line (engine done; options dialog follows)
 - [ ] Default options dialog and per-run options dialog
-- [ ] Improvement: OCR runs off the UI thread; small crops are upscaled; no startup cost for option discovery (upscaling, inversion and padding done; threading follows with the capture actions)
+- [x] Improvement: OCR runs off the UI thread; small crops are upscaled; no startup cost for option discovery
 
 ## Options UI
 - [ ] Hotkey options (global + in capture) with key capture buttons

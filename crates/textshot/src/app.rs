@@ -2,7 +2,7 @@
 
 use crate::gfx::Gfx;
 use crate::image::Image;
-use crate::overlay::{self, Outcome};
+use crate::overlay;
 use crate::paths::AppPaths;
 use crate::win::tray::{self, MenuItem, WM_TRAY};
 use crate::win::util::{hiword, loword, pcwstr, wide};
@@ -12,7 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-use textshot_core::config::{CaptureAction, Config, GlobalAction};
+use textshot_core::config::{Config, GlobalAction};
 use textshot_core::geometry::PointI;
 use textshot_core::hotkey::{Hotkey, Modifiers};
 use windows::core::{w, PCWSTR};
@@ -29,17 +29,23 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
     LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
-    TranslateMessage, CW_USEDEFAULT, IDC_ARROW, MSG, WM_COMMAND, WM_DESTROY, WM_DESTROYCLIPBOARD,
-    WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_RENDERALLFORMATS, WM_RENDERFORMAT, WNDCLASSEXW,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    TranslateMessage, CW_USEDEFAULT, IDC_ARROW, MSG, WM_APP, WM_COMMAND, WM_DESTROY,
+    WM_DESTROYCLIPBOARD, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_RENDERALLFORMATS,
+    WM_RENDERFORMAT, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
+
+mod outputs;
 
 const CLASS_NAME: PCWSTR = w!("TextShot.MainWindow");
 const MUTEX_NAME: PCWSTR = w!("Local\\TextShot.SingleInstance");
 
+/// Delivers the result of background work (`outputs::JobResult` behind `lParam`).
+const WM_JOB_DONE: u32 = WM_APP + 2;
+
 const ID_CAPTURE: usize = 1001;
 const ID_LAST: usize = 1002;
 const ID_OPEN_FOLDER: usize = 1003;
+const ID_SAVE_CLIPBOARD: usize = 1004;
 const ID_EXIT: usize = 1099;
 
 /// Window messages registered with the system.
@@ -229,22 +235,6 @@ impl App {
         }
     }
 
-    fn on_overlay_done(&self, outcome: Outcome) {
-        let Outcome::Finished { action, image } = outcome else {
-            return;
-        };
-        let result = match action {
-            CaptureAction::ScreenshotToClipboard => {
-                clipboard::set_image(self.hwnd.get(), Arc::new(image))
-            }
-            other => Err(anyhow!("\"{}\" is not implemented yet", other.label())),
-        };
-        if let Err(e) = result {
-            log::error!("{action:?} failed: {e:#}");
-            tray::balloon(self.hwnd.get(), "TextShot", &format!("{e:#}"), true);
-        }
-    }
-
     fn copy_full_screenshot(&self) -> Result<()> {
         let img = capture::capture_virtual_screen()?;
         clipboard::set_image(self.hwnd.get(), Arc::new(img))
@@ -288,6 +278,8 @@ impl App {
                 ID_OPEN_FOLDER,
                 format!("Open screenshot folder{}", hotkey_label(g.open_folder)),
             ),
+            MenuItem::new(ID_SAVE_CLIPBOARD, "Save clipboard image...")
+                .enabled(clipboard::has_image()),
             MenuItem::separator(),
             MenuItem::new(ID_EXIT, "Exit"),
         ];
@@ -300,6 +292,12 @@ impl App {
             ID_CAPTURE => self.run_action(GlobalAction::MakeScreenshot),
             ID_LAST => self.run_action(GlobalAction::LastScreenshot),
             ID_OPEN_FOLDER => self.run_action(GlobalAction::OpenFolder),
+            ID_SAVE_CLIPBOARD => {
+                if let Err(e) = self.save_clipboard() {
+                    log::error!("saving the clipboard image failed: {e:#}");
+                    tray::balloon(self.hwnd.get(), "TextShot", &format!("{e:#}"), true);
+                }
+            }
             // SAFETY: closing our own window from its message handler.
             ID_EXIT => unsafe {
                 let _ = DestroyWindow(self.hwnd.get());
@@ -354,6 +352,13 @@ unsafe extern "system" fn wnd_proc(
             if hiword(wparam.0) == 0 {
                 with_app(|a| a.on_command(usize::from(loword(wparam.0))));
             }
+            LRESULT(0)
+        }
+        WM_JOB_DONE => {
+            // SAFETY: the pointer was produced by `Box::into_raw` in `outputs::post` and is
+            // delivered exactly once.
+            let job = unsafe { Box::from_raw(lparam.0 as *mut outputs::JobResult) };
+            with_app(|a| a.on_job_done(*job));
             LRESULT(0)
         }
         WM_RENDERFORMAT => {
@@ -493,6 +498,7 @@ pub fn run(paths: AppPaths, launch: Launch) -> Result<()> {
     app.hwnd.set(hwnd);
 
     tray::add(hwnd)?;
+    outputs::purge_temp_files(&app.paths.temp_dir);
     app.register_hotkeys();
     if app.cfg.borrow().general.prewarm {
         if let Err(e) = app.gfx() {

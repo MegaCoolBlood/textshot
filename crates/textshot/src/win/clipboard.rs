@@ -133,6 +133,12 @@ pub fn get_text(hwnd: HWND) -> Option<String> {
     }
 }
 
+/// Whether the clipboard currently holds a bitmap.
+pub fn has_image() -> bool {
+    // SAFETY: querying a format needs no open clipboard.
+    unsafe { IsClipboardFormatAvailable(CF_DIB.0.into()).is_ok() }
+}
+
 /// Reads an image from the clipboard (DIB or PNG), if there is one.
 pub fn get_image(hwnd: HWND) -> Option<Image> {
     let _open = Open::new(Some(hwnd)).ok()?;
