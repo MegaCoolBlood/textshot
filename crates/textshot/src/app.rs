@@ -1,6 +1,6 @@
 //! Application core: the hidden main window, tray icon, global hotkeys and their actions.
 
-use crate::gfx::Gfx;
+use crate::gfx::{Frame, Gfx};
 use crate::image::Image;
 use crate::overlay;
 use crate::paths::AppPaths;
@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use textshot_core::config::{Config, GlobalAction};
-use textshot_core::geometry::PointI;
+use textshot_core::geometry::{PointI, RectI};
 use textshot_core::hotkey::{Hotkey, Modifiers};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
@@ -70,13 +70,21 @@ fn messages() -> &'static Messages {
     })
 }
 
+/// The frozen screen of the latest capture, shown again by "last screenshot".
+#[derive(Clone)]
+enum LastShot {
+    /// On the GPU, together with the devices that own it.
+    Gpu(Rc<Gfx>, Frame),
+    /// In system memory, while the graphics devices are not kept (`prewarm` is off).
+    Cpu(Arc<Image>, PointI),
+}
+
 pub struct App {
     hwnd: Cell<HWND>,
     cfg: RefCell<Config>,
     paths: AppPaths,
     gfx: RefCell<Option<Rc<Gfx>>>,
-    /// The most recent full-screen capture, shown again by "last screenshot".
-    last: RefCell<Option<Arc<Image>>>,
+    last: RefCell<Option<LastShot>>,
     /// An options dialog is open; hotkeys and menu commands are ignored meanwhile.
     dialog_open: Cell<bool>,
 }
@@ -201,36 +209,69 @@ impl App {
     fn start_capture(&self) -> Result<()> {
         let t = Instant::now();
         let gfx = self.gfx()?;
-        let img = Arc::new(capture::capture_virtual_screen()?);
-        log::info!("captured {}x{} in {:?}", img.width, img.height, t.elapsed());
-        *self.last.borrow_mut() = Some(img.clone());
-        self.show_overlay(gfx, &img)
+        let frame = capture::freeze(&gfx)?;
+        let (width, height) = frame.size();
+        log::info!("captured {width}x{height} in {:?}", t.elapsed());
+        *self.last.borrow_mut() = Some(LastShot::Gpu(gfx.clone(), frame.clone()));
+        self.show_overlay(gfx, &frame)
     }
 
     fn show_last(&self) -> Result<()> {
-        let img = self
+        let last = self
             .last
             .borrow()
             .clone()
             .ok_or_else(|| anyhow!("There is no screenshot yet"))?;
-        self.show_overlay(self.gfx()?, &img)
+        let (gfx, frame) = match last {
+            LastShot::Gpu(gfx, frame) => (gfx, frame),
+            LastShot::Cpu(image, origin) => {
+                let gfx = self.gfx()?;
+                let bitmap = gfx.bitmap_from_image(&image)?;
+                (gfx, Frame { bitmap, origin })
+            }
+        };
+        self.show_overlay(gfx, &frame)
     }
 
-    fn show_overlay(&self, gfx: Rc<Gfx>, image: &Image) -> Result<()> {
-        let screen = capture::virtual_screen();
+    fn show_overlay(&self, gfx: Rc<Gfx>, frame: &Frame) -> Result<()> {
         let cfg = self.cfg.borrow().clone();
         overlay::open(
             gfx,
-            image,
-            PointI::new(screen.left, screen.top),
+            frame,
             &cfg,
             Box::new(|outcome, settings| {
                 with_app(|a| {
                     a.remember_tool_settings(settings);
                     a.on_overlay_done(outcome);
+                    a.release_graphics();
                 });
             }),
         )
+    }
+
+    /// Without `prewarm` the graphics devices are not kept between captures: the last
+    /// screenshot moves from video to system memory and the devices are released.
+    fn release_graphics(&self) {
+        if self.cfg.borrow().general.prewarm {
+            return;
+        }
+        let last = self.last.borrow_mut().take();
+        let last = match last {
+            Some(LastShot::Gpu(gfx, frame)) => {
+                let (width, height) = frame.size();
+                let all = RectI::from_size(0, 0, width as i32, height as i32);
+                match gfx.read_back(&frame.bitmap, all) {
+                    Ok(image) => Some(LastShot::Cpu(Arc::new(image), frame.origin)),
+                    Err(e) => {
+                        log::warn!("cannot keep the last screenshot: {e:#}");
+                        None
+                    }
+                }
+            }
+            other => other,
+        };
+        *self.last.borrow_mut() = last;
+        *self.gfx.borrow_mut() = None;
     }
 
     /// Keeps the pen and font of the last capture for the next one.
@@ -244,14 +285,16 @@ impl App {
     }
 
     fn copy_full_screenshot(&self) -> Result<()> {
-        let img = capture::capture_virtual_screen()?;
+        let gfx = self.gfx.borrow().clone();
+        let img = capture::grab(gfx.as_deref(), capture::virtual_screen())?;
         clipboard::set_image(self.hwnd.get(), Arc::new(img))
     }
 
     fn copy_window_screenshot(&self) -> Result<()> {
         let rect = capture::foreground_window_rect()
             .ok_or_else(|| anyhow!("There is no active window"))?;
-        let img = capture::capture(rect)?;
+        let gfx = self.gfx.borrow().clone();
+        let img = capture::grab(gfx.as_deref(), rect)?;
         clipboard::set_image(self.hwnd.get(), Arc::new(img))
     }
 
@@ -332,15 +375,16 @@ impl App {
                 new.general.autostart = before;
             }
         }
-        if new.general.prewarm {
+        let prewarm = new.general.prewarm;
+        self.paths.save_config(&new);
+        *self.cfg.borrow_mut() = new;
+        if prewarm {
             if let Err(e) = self.gfx() {
                 log::warn!("cannot prepare the graphics devices: {e:#}");
             }
         } else {
-            *self.gfx.borrow_mut() = None;
+            self.release_graphics();
         }
-        self.paths.save_config(&new);
-        *self.cfg.borrow_mut() = new;
     }
 
     fn set_autostart(&self, enabled: bool) -> Result<()> {

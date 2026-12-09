@@ -1,10 +1,11 @@
 //! Direct3D 11, Direct2D 1.1 and DirectWrite: the GPU resources shared by all captures.
 
+use std::cell::Cell;
 use std::mem::ManuallyDrop;
 
 use anyhow::{Context, Result};
 use textshot_core::color::Rgba;
-use textshot_core::geometry::{RectF, RectI};
+use textshot_core::geometry::{PointI, RectF, RectI};
 use windows::core::Interface;
 use windows::Win32::Foundation::{HMODULE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -22,7 +23,8 @@ use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+    D3D11CreateDevice, ID3D11Device, ID3D11Texture2D, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    D3D11_SDK_VERSION,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED,
@@ -37,9 +39,23 @@ use windows::Win32::Graphics::Dxgi::{
 
 use crate::image::Image;
 
+/// The frozen screen: a GPU bitmap whose top-left pixel lies at `origin` on the virtual screen.
+#[derive(Clone)]
+pub struct Frame {
+    pub bitmap: ID2D1Bitmap1,
+    pub origin: PointI,
+}
+
+impl Frame {
+    pub fn size(&self) -> (u32, u32) {
+        // SAFETY: querying the size of a live bitmap.
+        let size = unsafe { self.bitmap.GetPixelSize() };
+        (size.width, size.height)
+    }
+}
+
 /// Devices that live as long as the application (created at startup when `prewarm` is on).
 pub struct Gfx {
-    #[allow(dead_code)]
     device: ID3D11Device,
     factory: IDXGIFactory2,
     pub d2d: ID2D1Factory1,
@@ -125,6 +141,22 @@ impl Gfx {
         }
     }
 
+    pub fn device(&self) -> &ID3D11Device {
+        &self.device
+    }
+
+    /// Wraps `texture` (created with the shader-resource bind flag) without copying it.
+    pub fn bitmap_from_texture(&self, texture: &ID3D11Texture2D) -> Result<ID2D1Bitmap1> {
+        // SAFETY: the texture belongs to the device behind `dc`.
+        unsafe {
+            let surface: IDXGISurface = texture.cast()?;
+            Ok(self.dc.CreateBitmapFromDxgiSurface(
+                &surface,
+                Some(&bitmap_properties(D2D1_BITMAP_OPTIONS_NONE)),
+            )?)
+        }
+    }
+
     /// Uploads `image` (treated as opaque) to the GPU.
     pub fn bitmap_from_image(&self, image: &Image) -> Result<ID2D1Bitmap1> {
         // SAFETY: `image.bgra` holds `height` rows of `width * 4` bytes and outlives the call.
@@ -195,6 +227,7 @@ impl Gfx {
 pub struct Surface {
     swap_chain: IDXGISwapChain1,
     pub target: ID2D1Bitmap1,
+    presented: Cell<bool>,
 }
 
 impl Surface {
@@ -228,13 +261,20 @@ impl Surface {
                     D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
                 )),
             )?;
-            Ok(Surface { swap_chain, target })
+            Ok(Surface {
+                swap_chain,
+                target,
+                presented: Cell::new(false),
+            })
         }
     }
 
+    /// The first frame is presented without waiting for the vertical blank: the window is not
+    /// visible yet, so there is nothing to tear.
     pub fn present(&self) -> Result<()> {
+        let interval = u32::from(self.presented.replace(true));
         // SAFETY: presenting a swap chain that belongs to a live window.
-        unsafe { self.swap_chain.Present(1, DXGI_PRESENT(0)).ok()? };
+        unsafe { self.swap_chain.Present(interval, DXGI_PRESENT(0)).ok()? };
         Ok(())
     }
 }

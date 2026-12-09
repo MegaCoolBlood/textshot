@@ -43,7 +43,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::gfx::{Gfx, Surface};
+use crate::gfx::{Frame, Gfx, Surface};
 use crate::image::Image;
 use crate::win::dialogs;
 use crate::win::util::loword;
@@ -160,16 +160,19 @@ impl Step {
     }
 }
 
-/// Shows the overlay for `image`, whose top-left pixel lies at `origin` on the virtual screen.
-/// `done` runs once the window is gone.
-pub fn open(gfx: Rc<Gfx>, image: &Image, origin: PointI, cfg: &Config, done: DoneFn) -> Result<()> {
+/// Shows the overlay for the frozen screen `frame`. `done` runs once the window is gone.
+pub fn open(gfx: Rc<Gfx>, frame: &Frame, cfg: &Config, done: DoneFn) -> Result<()> {
     if OVERLAY.with(|o| o.borrow().is_some()) {
         return Ok(());
     }
     let started = Instant::now();
-    let size = (image.width as i32, image.height as i32);
+    let origin = frame.origin;
+    let (width, height) = frame.size();
+    let size = (width as i32, height as i32);
     let hwnd = create_window(origin, size)?;
-    let built = build(&gfx, hwnd, image, origin, size, cfg, done);
+    let window_created = started.elapsed();
+    let built = build(&gfx, hwnd, &frame.bitmap, origin, size, cfg, done);
+    let built_at = started.elapsed();
     let mut overlay = match built {
         Ok(o) => o,
         Err(e) => {
@@ -188,22 +191,34 @@ pub fn open(gfx: Rc<Gfx>, image: &Image, origin: PointI, cfg: &Config, done: Don
         }
         return Err(e.context("cannot draw the overlay"));
     }
+    let rendered_at = started.elapsed();
     OVERLAY.with(|o| *o.borrow_mut() = Some(overlay));
+    let (shown, foregrounded);
     // SAFETY: the window belongs to this thread; the thread-local borrow is released, so the
     // messages sent by these calls can be handled.
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
+        shown = started.elapsed();
         force_foreground(hwnd);
+        foregrounded = started.elapsed();
         let _ = SetFocus(Some(hwnd));
     }
     log::info!("overlay ready in {:?}", started.elapsed());
+    log::debug!(
+        "overlay stages: window {window_created:?}, resources {:?}, first frame {:?}, show {:?}, foreground {:?}, focus {:?}",
+        built_at - window_created,
+        rendered_at - built_at,
+        shown - rendered_at,
+        foregrounded - shown,
+        started.elapsed() - foregrounded
+    );
     Ok(())
 }
 
 fn build(
     gfx: &Rc<Gfx>,
     hwnd: HWND,
-    image: &Image,
+    shot: &ID2D1Bitmap1,
     origin: PointI,
     size: (i32, i32),
     cfg: &Config,
@@ -211,14 +226,13 @@ fn build(
 ) -> Result<Overlay> {
     let cursor = cursor_position(origin);
     let surface = Surface::new(gfx, hwnd, size.0 as u32, size.1 as u32)?;
-    let shot = gfx.bitmap_from_image(image)?;
     let painter = Painter::new(gfx, dpi_scale_at(origin, cursor))?;
     Ok(Overlay {
         hwnd,
         gfx: gfx.clone(),
         surface,
         painter,
-        shot,
+        shot: shot.clone(),
         composite: None,
         applied: 0,
         stale: true,
