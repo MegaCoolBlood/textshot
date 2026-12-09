@@ -83,6 +83,8 @@ fn set_global(format: u32, bytes: &[u8]) -> Result<()> {
 
 /// Puts `image` on the clipboard as DIB and as a lazily encoded PNG.
 pub fn set_image(hwnd: HWND, image: Arc<Image>) -> Result<()> {
+    let started = std::time::Instant::now();
+    let image_size = (image.width, image.height);
     let dib = image.to_dib24();
     let _open = Open::new(Some(hwnd))?;
     // SAFETY: the clipboard is open.
@@ -97,6 +99,12 @@ pub fn set_image(hwnd: HWND, image: Arc<Image>) -> Result<()> {
             return Err(e).context("cannot announce the PNG format");
         }
     }
+    log::debug!(
+        "image of {}x{} copied to the clipboard in {:?}",
+        image_size.0,
+        image_size.1,
+        started.elapsed()
+    );
     Ok(())
 }
 
