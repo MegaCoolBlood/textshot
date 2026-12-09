@@ -1,0 +1,38 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+*.pdb
+
+# Local configuration and runtime data
+settings.ini
+settings.toml
+error.log
+*.log
+
+# Original AutoIt artifacts and third-party installers must never be committed
+*.au3
+*.a3x
+*.exe
+*.zip
+*.7z
+tesseract-ocr-*
+
+# Build / packaging output
+/dist/
+/installer/output/
+
+# Editors / OS
+.vs/
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Profiling
+*.etl
+flamegraph.svg
+perf.data*

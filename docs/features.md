@@ -1,0 +1,79 @@
+# Feature checklist
+
+Derived from the original AutoIt implementation (`TextShot.au3`, version 1.0). Tick a box when the feature is
+implemented **and** verified in the Rust rewrite. "Improvement" items go beyond the original.
+
+## Application shell
+- [ ] Single instance (mutex `ScreenShotToText`)
+- [ ] Tray icon; left click starts a capture, right click opens the menu
+- [ ] Tray menu: Options, Make Screenshot, Last Screenshot, Save Clipboard, Exit
+- [ ] Per-monitor-v2 DPI awareness, multi-monitor, negative virtual-desktop coordinates
+- [ ] Settings persistence (original: `settings.ini`), import of the legacy `settings.ini`
+- [ ] Autostart toggle (original installer wrote `HKCU\...\Run`)
+
+## Global hotkeys (defaults of the original)
+- [ ] Make screenshot - `PrintScreen`
+- [ ] Full screenshot to clipboard - `Ctrl+PrintScreen`
+- [ ] Active window screenshot to clipboard - `Shift+PrintScreen`
+- [ ] Last screenshot - `Ctrl+Shift+PrintScreen`
+- [ ] Open temp folder - `Ctrl+Alt+PrintScreen`
+
+## Selection overlay
+- [ ] Frozen screenshot of the whole virtual desktop is shown
+- [ ] Area outside the selection is dimmed, selection has a red border
+- [ ] Live size label `W x H` next to the cursor
+- [ ] Drag to select; `Esc` cancels (also before the first click)
+- [ ] Move the selection by dragging inside, resize by 8 handles with matching cursors
+- [ ] Nudge the selection with the arrow keys (1 px)
+- [ ] Toolbar placed next to the selection and kept inside the monitor under the cursor
+
+## Annotation tools
+- [ ] Rectangle outline
+- [ ] Filled rectangle (block)
+- [ ] Blur rectangle (radius configurable 1-100)
+- [ ] Line (Shift = horizontal/vertical)
+- [ ] Arrow (Shift = horizontal/vertical)
+- [ ] Free-hand drawing
+- [ ] Text (font, size, weight, attributes, color; live caret)
+- [ ] `Tab` cycles tools; clicking the active tool returns to select
+- [ ] Color picker with alpha (transparency slider), pen size slider (1-100)
+- [ ] Font picker
+- [ ] Undo (`Ctrl+Z`)
+- [ ] Improvement: redo (`Ctrl+Y` / `Ctrl+Shift+Z`)
+- [ ] Improvement: pixelate (mosaic) tool for safe redaction
+
+## Output actions
+- [ ] Copy image to clipboard (`Ctrl+C`)
+- [ ] Save image (`Ctrl+S`): dialog, `ScreenShot_NN` numbering, remembers folder and extension, jpg/bmp/gif/png/tif,
+      reveals the file in Explorer unless that folder is already open
+- [ ] Original quirk: saving also OCRs the image into the clipboard -> option `save.copy_ocr_text` (default off)
+- [ ] Open image in the default viewer (`Ctrl+O`)
+- [ ] Copy recognized text (`Ctrl+X`)
+- [ ] Recognize text with options (`Ctrl+T`), with remembered preset
+- [ ] Google search of the recognized text (`Ctrl+F`)
+- [ ] Google Lens (`Ctrl+G`)
+- [ ] Tray: Save Clipboard (save the clipboard image with the save dialog)
+- [ ] Cancel (`Esc`)
+
+## OCR
+- [ ] Windows built-in OCR backend (default)
+- [ ] Tesseract backend: path, language (multi-select `eng+deu`), PSM, OEM, pre-config file, free command line
+- [ ] Default options dialog and per-run options dialog
+- [ ] Improvement: OCR runs off the UI thread; small crops are upscaled; no startup cost for option discovery
+
+## Options UI
+- [ ] Hotkey options (global + in capture) with key capture buttons
+- [ ] Tesseract default options
+- [ ] Settings flyout: transparency, blur value, pen size
+
+## Original defaults worth keeping
+| Setting | Default |
+|---|---|
+| Pen color | `0xFFFF0000` (opaque red) |
+| Pen width | 2 |
+| Blur radius | 10 |
+| Font | Arial 12 |
+| Font color | `0xFF0000` |
+| Last extension | `.jpg` |
+| Save folder | `%USERPROFILE%\Pictures` |
+| Arrow head | length 6, width 5 (scaled with pen size in the rewrite) |
