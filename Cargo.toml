@@ -6,7 +6,7 @@ default-members = ["crates/textshot"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.85"
 license = "MIT"
 authors = ["MEGACoolBlood"]
 repository = "https://github.com/MegaCoolBlood/textshot"
