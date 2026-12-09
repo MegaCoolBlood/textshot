@@ -65,6 +65,17 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+## Command line
+
+```powershell
+textshot.exe                       # start (or reuse) the tray application
+textshot.exe --capture             # start a capture in the running instance
+textshot.exe --quit                # close the running instance
+textshot.exe ocr shot.png          # print the text of an image file
+textshot.exe ocr shot.png --engine tesseract --lang deu+eng --psm 6
+textshot.exe ocr --list-languages  # languages of the configured OCR engine
+```
+
 ## Configuration
 
 `%APPDATA%\TextShot\config.toml` (or next to `textshot.exe` if a `portable.flag` file exists). On first start the

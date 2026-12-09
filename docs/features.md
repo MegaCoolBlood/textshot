@@ -56,10 +56,10 @@ implemented **and** verified in the Rust rewrite. "Improvement" items go beyond 
 - [ ] Cancel (`Esc`)
 
 ## OCR
-- [ ] Windows built-in OCR backend (default)
-- [ ] Tesseract backend: path, language (multi-select `eng+deu`), PSM, OEM, pre-config file, free command line
+- [x] Windows built-in OCR backend (default)
+- [x] Tesseract backend: path, language (multi-select `eng+deu`), PSM, OEM, pre-config file, free command line (engine done; options dialog follows)
 - [ ] Default options dialog and per-run options dialog
-- [ ] Improvement: OCR runs off the UI thread; small crops are upscaled; no startup cost for option discovery
+- [ ] Improvement: OCR runs off the UI thread; small crops are upscaled; no startup cost for option discovery (upscaling, inversion and padding done; threading follows with the capture actions)
 
 ## Options UI
 - [ ] Hotkey options (global + in capture) with key capture buttons
