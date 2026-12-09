@@ -6,6 +6,7 @@ mod app;
 mod cli;
 mod image;
 mod logger;
+mod ocr_cli;
 mod paths;
 mod win;
 
@@ -35,6 +36,23 @@ fn main() -> ExitCode {
     }
 
     let paths = paths::AppPaths::resolve(cli.config_dir.as_deref());
+    if let Some(ocr) = &cli.ocr {
+        logger::init(
+            None,
+            if cli.verbose {
+                LevelFilter::Debug
+            } else {
+                LevelFilter::Warn
+            },
+        );
+        return match ocr_cli::run(ocr, &paths) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: {e:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     logger::init(
         Some(&paths.log_file()),
         if cli.verbose {
