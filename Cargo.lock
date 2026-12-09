@@ -203,6 +203,7 @@ dependencies = [
  "textshot-core",
  "textshot-ocr",
  "windows",
+ "windows-numerics",
 ]
 
 [[package]]
