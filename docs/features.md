@@ -4,67 +4,70 @@ Derived from the original AutoIt implementation (`TextShot.au3`, version 1.0). T
 implemented **and** verified in the Rust rewrite. "Improvement" items go beyond the original.
 
 ## Application shell
-- [ ] Single instance (mutex `ScreenShotToText`)
-- [ ] Tray icon; left click starts a capture, right click opens the menu
-- [ ] Tray menu: Options, Make Screenshot, Last Screenshot, Save Clipboard, Exit
-- [ ] Per-monitor-v2 DPI awareness, multi-monitor, negative virtual-desktop coordinates
-- [ ] Settings persistence (original: `settings.ini`), import of the legacy `settings.ini`
-- [ ] Autostart toggle (original installer wrote `HKCU\...\Run`)
+- [x] Single instance (mutex `ScreenShotToText`)
+- [x] Tray icon; left click starts a capture, right click opens the menu (verified with the real shell: `Shell_NotifyIconGetRect` finds the icon while the app runs and fails after quit; the click callbacks were posted to the window)
+- [x] Tray menu: Options, Make Screenshot, Last Screenshot, Open screenshot folder, Save Clipboard, Exit (items, shortcuts and enabled states read back from the popup menu; the commands themselves are verified individually)
+- [x] Per-monitor-v2 DPI awareness, multi-monitor, negative virtual-desktop coordinates
+- [x] Settings persistence (original: `settings.ini`), import of the legacy `settings.ini`
+- [x] Autostart toggle (original installer wrote `HKCU\...\Run`): option in the dialog; the Run-key entry is covered by a registry round-trip test, the sign-in itself was not tried
 
 ## Global hotkeys (defaults of the original)
-- [ ] Make screenshot - `PrintScreen`
-- [ ] Full screenshot to clipboard - `Ctrl+PrintScreen`
-- [ ] Active window screenshot to clipboard - `Shift+PrintScreen`
-- [ ] Last screenshot - `Ctrl+Shift+PrintScreen`
-- [ ] Open temp folder - `Ctrl+Alt+PrintScreen`
+- [x] Make screenshot - `PrintScreen`
+- [x] Full screenshot to clipboard - `Ctrl+PrintScreen`
+- [x] Active window screenshot to clipboard - `Shift+PrintScreen`
+- [x] Last screenshot - `Ctrl+Shift+PrintScreen`
+- [x] Open screenshot folder - `Ctrl+Alt+PrintScreen` (the hotkey message and the menu command open an Explorer window of the save folder)
 
 ## Selection overlay
-- [ ] Frozen screenshot of the whole virtual desktop is shown
-- [ ] Area outside the selection is dimmed, selection has a red border
-- [ ] Live size label `W x H` next to the cursor
-- [ ] Drag to select; `Esc` cancels (also before the first click)
-- [ ] Move the selection by dragging inside, resize by 8 handles with matching cursors
-- [ ] Nudge the selection with the arrow keys (1 px)
-- [ ] Toolbar placed next to the selection and kept inside the monitor under the cursor
+- [x] Frozen screenshot of the whole virtual desktop is shown
+- [x] Improvement: the screenshot is taken with DXGI desktop duplication and stays on the GPU (19-34 ms instead of 120-140 ms with GDI); GDI is the automatic fallback
+- [x] Area outside the selection is dimmed, selection has a red border
+- [x] Live size label `W x H` next to the cursor
+- [x] Drag to select; `Esc` cancels (also before the first click)
+- [x] Move the selection by dragging inside, resize by 8 handles with matching cursors
+- [x] Nudge the selection with the arrow keys (1 px)
+- [x] Improvement: `Shift` + arrow keys nudge by 10 px; right click cancels
+- [x] Toolbar placed next to the selection and kept inside the monitor under the cursor
 
 ## Annotation tools
-- [ ] Rectangle outline
-- [ ] Filled rectangle (block)
-- [ ] Blur rectangle (radius configurable 1-100)
-- [ ] Line (Shift = horizontal/vertical)
-- [ ] Arrow (Shift = horizontal/vertical)
-- [ ] Free-hand drawing
-- [ ] Text (font, size, weight, attributes, color; live caret)
-- [ ] `Tab` cycles tools; clicking the active tool returns to select
-- [ ] Color picker with alpha (transparency slider), pen size slider (1-100)
-- [ ] Font picker
-- [ ] Undo (`Ctrl+Z`)
-- [ ] Improvement: redo (`Ctrl+Y` / `Ctrl+Shift+Z`)
-- [ ] Improvement: pixelate (mosaic) tool for safe redaction
+- [x] Rectangle outline
+- [x] Filled rectangle (block)
+- [x] Blur rectangle (radius configurable 1-100)
+- [x] Line (Shift = horizontal/vertical)
+- [x] Arrow (Shift = horizontal/vertical)
+- [x] Free-hand drawing
+- [x] Text (font, size, weight, attributes, color; live caret)
+- [x] `Tab` cycles tools; clicking the active tool returns to select
+- [x] Color picker with alpha (transparency slider), pen size slider (1-100)
+- [x] Font picker
+- [x] Undo (`Ctrl+Z`)
+- [x] Improvement: redo (`Ctrl+Y`)
+- [x] Improvement: pixelate (mosaic) tool for safe redaction
 
 ## Output actions
-- [ ] Copy image to clipboard (`Ctrl+C`)
-- [ ] Save image (`Ctrl+S`): dialog, `ScreenShot_NN` numbering, remembers folder and extension, jpg/bmp/gif/png/tif,
-      reveals the file in Explorer unless that folder is already open
-- [ ] Original quirk: saving also OCRs the image into the clipboard -> option `save.copy_ocr_text` (default off)
-- [ ] Open image in the default viewer (`Ctrl+O`)
-- [ ] Copy recognized text (`Ctrl+X`)
-- [ ] Recognize text with options (`Ctrl+T`), with remembered preset
-- [ ] Google search of the recognized text (`Ctrl+F`)
-- [ ] Google Lens (`Ctrl+G`)
-- [ ] Tray: Save Clipboard (save the clipboard image with the save dialog)
-- [ ] Cancel (`Esc`)
+- [x] Copy image to clipboard (`Ctrl+C`)
+- [x] Save image (`Ctrl+S`): dialog, `ScreenShot_NN` numbering, remembers folder and extension, jpg/bmp/gif/png/tif,
+      reveals the file in Explorer (reuses an already open window of that folder)
+- [ ] Original quirk: saving also OCRs the image into the clipboard -> option `save.copy_ocr_text` (default off; implemented, not yet verified)
+- [x] Open image in the default viewer (`Ctrl+O`)
+- [x] Copy recognized text (`Ctrl+X`)
+- [ ] Recognize text with options (`Ctrl+T`), with remembered preset (the dialog is verified; the end-to-end key flow with a real Tesseract run is still to be tried)
+- [x] Search the recognized text (`Ctrl+F`); URL template is configurable
+- [x] Google Lens (`Ctrl+G`): image goes to the clipboard, the Lens page is detected by the foreground window and the image is pasted (no mouse click, no temp file)
+- [x] Tray: Save Clipboard (save the clipboard image with the save dialog)
+- [x] Cancel (`Esc`)
 
 ## OCR
-- [ ] Windows built-in OCR backend (default)
-- [ ] Tesseract backend: path, language (multi-select `eng+deu`), PSM, OEM, pre-config file, free command line
-- [ ] Default options dialog and per-run options dialog
-- [ ] Improvement: OCR runs off the UI thread; small crops are upscaled; no startup cost for option discovery
+- [x] Windows built-in OCR backend (default)
+- [x] Tesseract backend: path, language (multi-select `eng+deu`), PSM, OEM, pre-config file, free command line
+- [x] Default options dialog and per-run options dialog (in-process tests of the real dialogs: round trip, edits, cancel, engine-dependent controls)
+- [x] Improvement: OCR runs off the UI thread; small crops are upscaled; no startup cost for option discovery
 
 ## Options UI
-- [ ] Hotkey options (global + in capture) with key capture buttons
-- [ ] Tesseract default options
-- [ ] Settings flyout: transparency, blur value, pen size
+- [x] Hotkey options (global + in capture) with key capture boxes, conflict and availability checks (recording control and dialog logic covered by in-process tests; real key presses were not tried on the shared machine)
+- [x] Tesseract default options (nested dialog reachable from the options)
+- [x] Options pages General, Global hotkeys, Capture hotkeys, Text recognition render correctly (checked on screen); "Restore page defaults" per page
+- [x] Settings flyout: transparency, blur value, pen size (and pixelate block size)
 
 ## Original defaults worth keeping
 | Setting | Default |

@@ -1,0 +1,12 @@
+//! Platform independent logic of TextShot.
+//!
+//! Nothing in this crate talks to the operating system, so everything is unit-testable.
+
+pub mod annotation;
+pub mod color;
+pub mod config;
+pub mod geometry;
+pub mod hotkey;
+pub mod naming;
+pub mod search;
+pub mod tesseract;
