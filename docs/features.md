@@ -9,7 +9,7 @@ implemented **and** verified in the Rust rewrite. "Improvement" items go beyond 
 - [ ] Tray menu: Options, Make Screenshot, Last Screenshot, Save Clipboard, Exit
 - [x] Per-monitor-v2 DPI awareness, multi-monitor, negative virtual-desktop coordinates
 - [x] Settings persistence (original: `settings.ini`), import of the legacy `settings.ini`
-- [ ] Autostart toggle (original installer wrote `HKCU\...\Run`)
+- [x] Autostart toggle (original installer wrote `HKCU\...\Run`): option in the dialog; the Run-key entry is covered by a registry round-trip test, the sign-in itself was not tried
 
 ## Global hotkeys (defaults of the original)
 - [x] Make screenshot - `PrintScreen`
@@ -50,7 +50,7 @@ implemented **and** verified in the Rust rewrite. "Improvement" items go beyond 
 - [ ] Original quirk: saving also OCRs the image into the clipboard -> option `save.copy_ocr_text` (default off; implemented, not yet verified)
 - [x] Open image in the default viewer (`Ctrl+O`)
 - [x] Copy recognized text (`Ctrl+X`)
-- [ ] Recognize text with options (`Ctrl+T`), with remembered preset (runs with the stored preset; the dialog follows with the options UI)
+- [ ] Recognize text with options (`Ctrl+T`), with remembered preset (the dialog is verified; the end-to-end key flow with a real Tesseract run is still to be tried)
 - [x] Search the recognized text (`Ctrl+F`); URL template is configurable
 - [x] Google Lens (`Ctrl+G`): image goes to the clipboard, the Lens page is detected by the foreground window and the image is pasted (no mouse click, no temp file)
 - [x] Tray: Save Clipboard (save the clipboard image with the save dialog)
@@ -58,13 +58,14 @@ implemented **and** verified in the Rust rewrite. "Improvement" items go beyond 
 
 ## OCR
 - [x] Windows built-in OCR backend (default)
-- [x] Tesseract backend: path, language (multi-select `eng+deu`), PSM, OEM, pre-config file, free command line (engine done; options dialog follows)
-- [ ] Default options dialog and per-run options dialog
+- [x] Tesseract backend: path, language (multi-select `eng+deu`), PSM, OEM, pre-config file, free command line
+- [x] Default options dialog and per-run options dialog (in-process tests of the real dialogs: round trip, edits, cancel, engine-dependent controls)
 - [x] Improvement: OCR runs off the UI thread; small crops are upscaled; no startup cost for option discovery
 
 ## Options UI
-- [ ] Hotkey options (global + in capture) with key capture buttons
-- [ ] Tesseract default options
+- [x] Hotkey options (global + in capture) with key capture boxes, conflict and availability checks (recording control and dialog logic covered by in-process tests; real key presses were not tried on the shared machine)
+- [x] Tesseract default options (nested dialog reachable from the options)
+- [x] Options pages General, Global hotkeys, Capture hotkeys, Text recognition render correctly (checked on screen); "Restore page defaults" per page
 - [x] Settings flyout: transparency, blur value, pen size (and pixelate block size)
 
 ## Original defaults worth keeping

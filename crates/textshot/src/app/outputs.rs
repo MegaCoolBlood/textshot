@@ -1,5 +1,6 @@
 //! What happens with a finished capture: copy, save, open, text recognition, web search.
 
+use super::ocr_options::{self, Mode, Settings};
 use super::{App, WM_JOB_DONE};
 use crate::image::Image;
 use crate::overlay::Outcome;
@@ -13,7 +14,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use textshot_core::config::CaptureAction;
 use textshot_core::naming::{next_screenshot_name, ImageFormat};
 use textshot_core::search::{is_lens_page_title, search_url, LENS_URL};
-use textshot_core::tesseract::TesseractOptions;
 use textshot_ocr::OcrImage;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SetForegroundWindow};
@@ -94,10 +94,7 @@ impl App {
             CaptureAction::SaveScreenshot => self.save_image(image),
             CaptureAction::OpenScreenshot => self.open_image(&image),
             CaptureAction::TextToClipboard => self.recognize(image, TextPurpose::Clipboard, None),
-            CaptureAction::TextWithOptions => {
-                let preset = self.cfg.borrow().ocr.tesseract_preset.clone();
-                self.recognize(image, TextPurpose::Clipboard, Some(preset))
-            }
+            CaptureAction::TextWithOptions => self.recognize_with_options(image),
             CaptureAction::SearchText => self.recognize(image, TextPurpose::Search, None),
             CaptureAction::SearchImage => self.search_image(image),
             other => Err(anyhow!("\"{}\" cannot finish a capture", other.label())),
@@ -177,21 +174,61 @@ impl App {
         shell::open_path(&path)
     }
 
-    /// Recognizes the text on a worker thread; the result returns as `WM_JOB_DONE`.
-    fn recognize(
-        &self,
-        image: Image,
-        purpose: TextPurpose,
-        run_options: Option<TesseractOptions>,
-    ) -> Result<()> {
+    /// Asks for the engine and Tesseract options of this run, remembers them for the next
+    /// one and starts the recognition. Cancelling the dialog drops the capture.
+    fn recognize_with_options(&self, image: Image) -> Result<()> {
+        let hwnd = self.hwnd.get();
+        let (path, initial) = {
+            let ocr = &self.cfg.borrow().ocr;
+            (
+                ocr.tesseract_path.clone(),
+                Settings {
+                    engine: ocr.preset_engine.unwrap_or(ocr.engine),
+                    windows_language: ocr
+                        .preset_windows_language
+                        .clone()
+                        .unwrap_or_else(|| ocr.windows_language.clone()),
+                    tesseract: ocr.tesseract_preset.clone(),
+                },
+            )
+        };
+        // SAFETY: bringing our own hidden window to the front so the dialog is not buried.
+        unsafe {
+            let _ = SetForegroundWindow(hwnd);
+        }
+        self.dialog_open.set(true);
+        let chosen = ocr_options::show(hwnd, Mode::PerRun, &path, initial);
+        self.dialog_open.set(false);
+        let Some(chosen) = chosen else {
+            return Ok(());
+        };
+        {
+            let mut cfg = self.cfg.borrow_mut();
+            cfg.ocr.tesseract_preset = chosen.tesseract.clone();
+            cfg.ocr.preset_engine = Some(chosen.engine);
+            cfg.ocr.preset_windows_language = Some(chosen.windows_language.clone());
+            self.paths.save_config(&cfg);
+        }
+        self.recognize(image, TextPurpose::Clipboard, Some(chosen))
+    }
+
+    /// Recognizes the text on a worker thread; the result returns as `WM_JOB_DONE`. `run`
+    /// replaces the configured engine and Tesseract options for this one recognition.
+    fn recognize(&self, image: Image, purpose: TextPurpose, run: Option<Settings>) -> Result<()> {
         let image = OcrImage::new(image.width, image.height, image.bgra)
             .ok_or_else(|| anyhow!("The selection is empty"))?;
-        let config = self.cfg.borrow().ocr.clone();
+        let mut config = self.cfg.borrow().ocr.clone();
+        let mut tesseract_options = None;
+        if let Some(run) = run {
+            config.engine = run.engine;
+            config.windows_language = run.windows_language;
+            tesseract_options = Some(run.tesseract);
+        }
         let hwnd = self.hwnd.get().0 as isize;
         std::thread::Builder::new()
             .name("ocr".into())
             .spawn(move || {
-                let result = textshot_ocr::recognize(&config, run_options.as_ref(), &image)
+                let result = textshot_ocr::recognize(&config, tesseract_options.as_ref(), &image)
                     .map_err(|e| e.to_string());
                 post(hwnd, JobResult::Text { purpose, result });
             })

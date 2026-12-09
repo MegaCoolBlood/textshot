@@ -16,7 +16,8 @@ pub use error::OcrError;
 pub use image::OcrImage;
 pub use prepare::{prepare, PrepareOptions};
 pub use tesseract_engine::{
-    list_engine_modes, list_languages as list_tesseract_languages, list_page_segmentation_modes,
+    list_config_files, list_engine_modes, list_languages as list_tesseract_languages,
+    list_page_segmentation_modes,
 };
 #[cfg(windows)]
 pub use windows_engine::{available_languages as list_windows_languages, LanguageInfo};

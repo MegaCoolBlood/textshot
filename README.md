@@ -78,6 +78,10 @@ textshot.exe ocr --list-languages  # languages of the configured OCR engine
 
 ## Configuration
 
+Right-click the tray icon and choose **Options...** to change the general settings (start with Windows, keep the
+graphics ready for faster captures, dimming, JPEG quality, search address), the global and in-capture hotkeys
+(click a box and press the new combination; conflicts are rejected) and the text recognition (engine, language,
+Tesseract path and default options). Everything is stored in
 `%APPDATA%\TextShot\config.toml` (or next to `textshot.exe` if a `portable.flag` file exists). On first start the
 settings of an existing AutoIt `settings.ini` next to the executable are imported.
 

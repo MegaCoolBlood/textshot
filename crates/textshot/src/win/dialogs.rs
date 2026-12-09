@@ -1,4 +1,4 @@
-//! The system color, font and save dialogs.
+//! The system color, font, save and open-file dialogs.
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -17,8 +17,9 @@ use windows::Win32::UI::Controls::Dialogs::{
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FileSaveDialog, IFileSaveDialog, IShellItem, SHCreateItemFromParsingName, FOS_FORCEFILESYSTEM,
-    FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH,
+    FileOpenDialog, FileSaveDialog, IFileOpenDialog, IFileSaveDialog, IShellItem,
+    SHCreateItemFromParsingName, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT,
+    FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH,
 };
 
 use crate::win::util::{copy_to_fixed, from_wide, wide};
@@ -92,6 +93,55 @@ pub fn choose_font(owner: HWND, current: &FontConfig) -> Option<FontConfig> {
 pub struct SaveChoice {
     pub path: PathBuf,
     pub format: ImageFormat,
+}
+
+/// Shows an "Open" dialog for one existing file, e.g. `("Program", "*.exe")`. `current` is the
+/// path to start at when it exists. Returns `None` if the user cancels.
+pub fn open_file(
+    owner: HWND,
+    title: &str,
+    filter: (&str, &str),
+    current: &Path,
+) -> Result<Option<PathBuf>> {
+    let name = wide(&format!("{} ({})", filter.0, filter.1));
+    let pattern = wide(filter.1);
+    let spec = COMDLG_FILTERSPEC {
+        pszName: PCWSTR(name.as_ptr()),
+        pszSpec: PCWSTR(pattern.as_ptr()),
+    };
+
+    // SAFETY: the COM objects follow their documented call sequence; the wide strings
+    // outlive the calls that read them.
+    unsafe {
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
+            .context("cannot create the open dialog")?;
+        dialog.SetTitle(PCWSTR(wide(title).as_ptr()))?;
+        dialog.SetFileTypes(&[spec])?;
+        if let Some(folder) = current.parent().filter(|p| p.is_dir()) {
+            if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(
+                PCWSTR(wide(&folder.to_string_lossy()).as_ptr()),
+                None,
+            ) {
+                let _ = dialog.SetFolder(&item);
+            }
+        }
+        let options = dialog.GetOptions()?;
+        dialog.SetOptions(options | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM)?;
+
+        if let Err(e) = dialog.Show(Some(owner)) {
+            if e.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
+                return Ok(None);
+            }
+            return Err(e).context("the open dialog failed");
+        }
+        let item = dialog.GetResult()?;
+        let path = item.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let text = path.to_string();
+        CoTaskMemFree(Some(path.0.cast()));
+        Ok(Some(PathBuf::from(
+            text.context("the chosen path is not valid text")?,
+        )))
+    }
 }
 
 /// Shows the "Save Image" dialog in `folder` with `file_name` preselected. Returns `None` if

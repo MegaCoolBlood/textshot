@@ -375,6 +375,11 @@ pub struct OcrConfig {
     pub tesseract: TesseractOptions,
     /// Options last used in "Recognize text with options"; empty fields fall back to `tesseract`.
     pub tesseract_preset: TesseractOptions,
+    /// Engine last chosen in "Recognize text with options"; `None` keeps `engine`.
+    pub preset_engine: Option<OcrEngineKind>,
+    /// Windows OCR language last chosen in "Recognize text with options"; `None` keeps
+    /// `windows_language`.
+    pub preset_windows_language: Option<String>,
 }
 
 impl Default for OcrConfig {
@@ -386,6 +391,8 @@ impl Default for OcrConfig {
             tesseract_path: DEFAULT_TESSERACT_PATH.into(),
             tesseract: TesseractOptions::default(),
             tesseract_preset: TesseractOptions::default(),
+            preset_engine: None,
+            preset_windows_language: None,
         }
     }
 }
