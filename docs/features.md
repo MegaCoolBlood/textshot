@@ -4,17 +4,17 @@ Derived from the original AutoIt implementation (`TextShot.au3`, version 1.0). T
 implemented **and** verified in the Rust rewrite. "Improvement" items go beyond the original.
 
 ## Application shell
-- [ ] Single instance (mutex `ScreenShotToText`)
+- [x] Single instance (mutex `ScreenShotToText`)
 - [ ] Tray icon; left click starts a capture, right click opens the menu
 - [ ] Tray menu: Options, Make Screenshot, Last Screenshot, Save Clipboard, Exit
-- [ ] Per-monitor-v2 DPI awareness, multi-monitor, negative virtual-desktop coordinates
-- [ ] Settings persistence (original: `settings.ini`), import of the legacy `settings.ini`
+- [x] Per-monitor-v2 DPI awareness, multi-monitor, negative virtual-desktop coordinates
+- [x] Settings persistence (original: `settings.ini`), import of the legacy `settings.ini`
 - [ ] Autostart toggle (original installer wrote `HKCU\...\Run`)
 
 ## Global hotkeys (defaults of the original)
 - [ ] Make screenshot - `PrintScreen`
-- [ ] Full screenshot to clipboard - `Ctrl+PrintScreen`
-- [ ] Active window screenshot to clipboard - `Shift+PrintScreen`
+- [x] Full screenshot to clipboard - `Ctrl+PrintScreen`
+- [x] Active window screenshot to clipboard - `Shift+PrintScreen`
 - [ ] Last screenshot - `Ctrl+Shift+PrintScreen`
 - [ ] Open temp folder - `Ctrl+Alt+PrintScreen`
 
