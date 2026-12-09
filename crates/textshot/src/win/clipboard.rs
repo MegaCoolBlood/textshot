@@ -110,6 +110,29 @@ pub fn set_text(hwnd: HWND, text: &str) -> Result<()> {
     set_global(CF_UNICODETEXT.0.into(), bytes)
 }
 
+/// Reads the text on the clipboard, if there is any.
+pub fn get_text(hwnd: HWND) -> Option<String> {
+    let _open = Open::new(Some(hwnd)).ok()?;
+    // SAFETY: the clipboard is open; the data handle is only read while locked and the text
+    // is copied before the lock is released.
+    unsafe {
+        if IsClipboardFormatAvailable(CF_UNICODETEXT.0.into()).is_err() {
+            return None;
+        }
+        let h = GetClipboardData(CF_UNICODETEXT.0.into()).ok()?;
+        let g = HGLOBAL(h.0);
+        let p = GlobalLock(g);
+        if p.is_null() {
+            return None;
+        }
+        let units = std::slice::from_raw_parts(p.cast::<u16>(), GlobalSize(g) / 2);
+        let len = units.iter().position(|u| *u == 0).unwrap_or(units.len());
+        let text = String::from_utf16_lossy(&units[..len]);
+        let _ = GlobalUnlock(g);
+        Some(text)
+    }
+}
+
 /// Reads an image from the clipboard (DIB or PNG), if there is one.
 pub fn get_image(hwnd: HWND) -> Option<Image> {
     let _open = Open::new(Some(hwnd)).ok()?;

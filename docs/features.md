@@ -26,22 +26,22 @@ implemented **and** verified in the Rust rewrite. "Improvement" items go beyond 
 - [x] Move the selection by dragging inside, resize by 8 handles with matching cursors
 - [x] Nudge the selection with the arrow keys (1 px)
 - [x] Improvement: `Shift` + arrow keys nudge by 10 px; right click cancels
-- [ ] Toolbar placed next to the selection and kept inside the monitor under the cursor
+- [x] Toolbar placed next to the selection and kept inside the monitor under the cursor
 
 ## Annotation tools
-- [ ] Rectangle outline
-- [ ] Filled rectangle (block)
-- [ ] Blur rectangle (radius configurable 1-100)
-- [ ] Line (Shift = horizontal/vertical)
-- [ ] Arrow (Shift = horizontal/vertical)
-- [ ] Free-hand drawing
-- [ ] Text (font, size, weight, attributes, color; live caret)
-- [ ] `Tab` cycles tools; clicking the active tool returns to select
-- [ ] Color picker with alpha (transparency slider), pen size slider (1-100)
-- [ ] Font picker
-- [ ] Undo (`Ctrl+Z`)
-- [ ] Improvement: redo (`Ctrl+Y` / `Ctrl+Shift+Z`)
-- [ ] Improvement: pixelate (mosaic) tool for safe redaction
+- [x] Rectangle outline
+- [x] Filled rectangle (block)
+- [x] Blur rectangle (radius configurable 1-100)
+- [x] Line (Shift = horizontal/vertical)
+- [x] Arrow (Shift = horizontal/vertical)
+- [x] Free-hand drawing
+- [x] Text (font, size, weight, attributes, color; live caret)
+- [x] `Tab` cycles tools; clicking the active tool returns to select
+- [x] Color picker with alpha (transparency slider), pen size slider (1-100)
+- [x] Font picker
+- [x] Undo (`Ctrl+Z`)
+- [x] Improvement: redo (`Ctrl+Y`)
+- [x] Improvement: pixelate (mosaic) tool for safe redaction
 
 ## Output actions
 - [ ] Copy image to clipboard (`Ctrl+C`)
@@ -65,7 +65,7 @@ implemented **and** verified in the Rust rewrite. "Improvement" items go beyond 
 ## Options UI
 - [ ] Hotkey options (global + in capture) with key capture buttons
 - [ ] Tesseract default options
-- [ ] Settings flyout: transparency, blur value, pen size
+- [x] Settings flyout: transparency, blur value, pen size (and pixelate block size)
 
 ## Original defaults worth keeping
 | Setting | Default |

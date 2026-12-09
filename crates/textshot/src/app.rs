@@ -210,10 +210,23 @@ impl App {
             image,
             PointI::new(screen.left, screen.top),
             &cfg,
-            Box::new(|outcome| {
-                with_app(|a| a.on_overlay_done(outcome));
+            Box::new(|outcome, settings| {
+                with_app(|a| {
+                    a.remember_tool_settings(settings);
+                    a.on_overlay_done(outcome);
+                });
             }),
         )
+    }
+
+    /// Keeps the pen and font of the last capture for the next one.
+    fn remember_tool_settings(&self, settings: overlay::ToolSettings) {
+        let mut cfg = self.cfg.borrow_mut();
+        if cfg.pen != settings.pen || cfg.font != settings.font {
+            cfg.pen = settings.pen;
+            cfg.font = settings.font;
+            self.paths.save_config(&cfg);
+        }
     }
 
     fn on_overlay_done(&self, outcome: Outcome) {

@@ -1,42 +1,58 @@
-//! The full-screen overlay: the frozen desktop with the selection on top of it.
+//! The full-screen overlay: the frozen desktop with the selection, annotations and toolbar on
+//! top of it.
 
+mod annot;
+mod flyout;
+mod interact;
 mod paint;
 mod selection;
+mod text;
+mod toolbar;
+mod tools;
+mod ui_paint;
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
+use textshot_core::annotation::{Annotation, Document, Style, Tool};
 use textshot_core::color::Rgba;
-use textshot_core::config::{CaptureAction, CaptureHotkeys, Config};
+use textshot_core::config::{CaptureAction, CaptureHotkeys, Config, FontConfig, Pen};
 use textshot_core::geometry::{CursorKind, PointI, RectI};
 use textshot_core::hotkey::Modifiers;
-use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::core::{w, BOOL, PCWSTR};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap1, ID2D1Image};
 use windows::Win32::Graphics::Gdi::{
-    InvalidateRect, MonitorFromPoint, ValidateRect, MONITOR_DEFAULTTONEAREST,
+    EnumDisplayMonitors, InvalidateRect, MonitorFromPoint, ValidateRect, HDC, HMONITOR,
+    MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    keybd_event, GetKeyState, ReleaseCapture, SetCapture, SetFocus, KEYEVENTF_KEYUP, VK_CONTROL,
-    VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    keybd_event, GetKeyState, SetFocus, KEYEVENTF_KEYUP, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN,
+    VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetForegroundWindow, LoadCursorW,
     RegisterClassExW, SetCursor, SetForegroundWindow, ShowWindow, HTCLIENT, IDC_ARROW, IDC_CROSS,
-    IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, SW_SHOW, WM_CLOSE,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SYSKEYDOWN, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, SW_SHOW, WM_CHAR,
+    WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
+    WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::gfx::{Gfx, Surface};
 use crate::image::Image;
+use crate::win::dialogs;
 use crate::win::util::loword;
+use interact::Press;
 use paint::{LabelAnchor, Painter, Scene};
 use selection::Selection;
+use toolbar::Button;
+use tools::Gesture;
+use ui_paint::{FlyoutView, ToolbarView};
 
 const CLASS_NAME: PCWSTR = w!("TextShot.Overlay");
 
@@ -50,14 +66,27 @@ pub enum Outcome {
     },
 }
 
-pub type DoneFn = Box<dyn FnOnce(Outcome)>;
+/// The pen and font as the user left them, to be remembered for the next capture.
+pub struct ToolSettings {
+    pub pen: Pen,
+    pub font: FontConfig,
+}
+
+pub type DoneFn = Box<dyn FnOnce(Outcome, ToolSettings)>;
 
 struct Overlay {
     hwnd: HWND,
     gfx: Rc<Gfx>,
     surface: Surface,
     painter: Painter,
-    shot: windows::Win32::Graphics::Direct2D::ID2D1Bitmap1,
+    /// The screenshot as it was taken.
+    shot: ID2D1Bitmap1,
+    /// The screenshot with all committed annotations; created with the first annotation.
+    composite: Option<ID2D1Bitmap1>,
+    /// How many annotations of `doc` are drawn into `composite`.
+    applied: usize,
+    /// `composite` has to be redrawn from scratch (after undo or redo).
+    stale: bool,
     size: (i32, i32),
     selection: Selection,
     /// Pointer position in overlay coordinates (top-left of the virtual screen is 0,0).
@@ -65,6 +94,17 @@ struct Overlay {
     hotkeys: CaptureHotkeys,
     dim: Rgba,
     done: Option<DoneFn>,
+    tool: Tool,
+    doc: Document,
+    pen: Pen,
+    font: FontConfig,
+    gesture: Option<Gesture>,
+    text: Option<text::Session>,
+    press: Press,
+    hover: Option<Button>,
+    flyout_open: bool,
+    /// Bounds (overlay coordinates) and UI scale of every monitor.
+    monitors: Vec<(RectI, f32)>,
 }
 
 thread_local! {
@@ -72,10 +112,18 @@ thread_local! {
     static CLASS_REGISTERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// A system dialog the overlay needs; it runs once the overlay is no longer borrowed.
+#[derive(Clone, Copy)]
+enum Modal {
+    Color,
+    Font,
+}
+
 /// What the window procedure has to do after a message was handled.
 struct Step {
     result: Option<LRESULT>,
     end: Option<End>,
+    modal: Option<Modal>,
 }
 
 enum End {
@@ -87,19 +135,27 @@ impl Step {
     const UNHANDLED: Step = Step {
         result: None,
         end: None,
+        modal: None,
     };
 
     fn handled(v: isize) -> Step {
         Step {
             result: Some(LRESULT(v)),
-            end: None,
+            ..Step::UNHANDLED
         }
     }
 
     fn end(end: End) -> Step {
         Step {
-            result: Some(LRESULT(0)),
             end: Some(end),
+            ..Step::handled(0)
+        }
+    }
+
+    fn modal(modal: Modal) -> Step {
+        Step {
+            modal: Some(modal),
+            ..Step::handled(0)
         }
     }
 }
@@ -114,7 +170,7 @@ pub fn open(gfx: Rc<Gfx>, image: &Image, origin: PointI, cfg: &Config, done: Don
     let size = (image.width as i32, image.height as i32);
     let hwnd = create_window(origin, size)?;
     let built = build(&gfx, hwnd, image, origin, size, cfg, done);
-    let overlay = match built {
+    let mut overlay = match built {
         Ok(o) => o,
         Err(e) => {
             // SAFETY: destroying the window created above.
@@ -163,13 +219,62 @@ fn build(
         surface,
         painter,
         shot,
+        composite: None,
+        applied: 0,
+        stale: true,
         size,
         selection: Selection::new(RectI::from_size(0, 0, size.0, size.1)),
         cursor,
         hotkeys: cfg.hotkeys.capture.clone(),
         dim: Rgba::BLACK.with_alpha(cfg.general.dim_alpha),
         done: Some(done),
+        tool: Tool::Select,
+        doc: Document::new(),
+        pen: cfg.pen.clone(),
+        font: cfg.font.clone(),
+        gesture: None,
+        text: None,
+        press: Press::None,
+        hover: None,
+        flyout_open: false,
+        monitors: monitors(origin),
     })
+}
+
+/// Bounds (relative to `origin`) and UI scale of every monitor.
+fn monitors(origin: PointI) -> Vec<(RectI, f32)> {
+    unsafe extern "system" fn collect(
+        monitor: HMONITOR,
+        _: HDC,
+        rect: *mut RECT,
+        data: LPARAM,
+    ) -> BOOL {
+        let (mut x, mut y) = (96u32, 96u32);
+        // SAFETY: `data` points to the vector passed to EnumDisplayMonitors below, `rect` is
+        // valid for the duration of the callback and the DPI out parameters are valid.
+        unsafe {
+            let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+            let list = &mut *(data.0 as *mut Vec<(RECT, f32)>);
+            list.push((*rect, x as f32 / 96.0));
+        }
+        BOOL(1)
+    }
+    let mut raw: Vec<(RECT, f32)> = Vec::new();
+    // SAFETY: the callback only runs during this call and `raw` outlives it.
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(collect), LPARAM(&raw mut raw as isize));
+    }
+    raw.into_iter()
+        .map(|(r, scale)| {
+            let bounds = RectI::new(
+                r.left - origin.x,
+                r.top - origin.y,
+                r.right - origin.x,
+                r.bottom - origin.y,
+            );
+            (bounds, scale)
+        })
+        .collect()
 }
 
 fn create_window(origin: PointI, size: (i32, i32)) -> Result<HWND> {
@@ -280,7 +385,62 @@ fn modifiers(include_shift: bool) -> Modifiers {
 }
 
 impl Overlay {
-    fn render(&self) -> Result<()> {
+    /// Brings `composite` up to date with the committed annotations.
+    fn sync_composite(&mut self) -> Result<()> {
+        if self.doc.is_empty() {
+            self.applied = 0;
+            self.stale = true;
+            return Ok(());
+        }
+        let composite = match &self.composite {
+            Some(c) => c.clone(),
+            None => {
+                let c = self
+                    .gfx
+                    .target_bitmap(self.size.0 as u32, self.size.1 as u32)?;
+                self.composite = Some(c.clone());
+                self.stale = true;
+                c
+            }
+        };
+        let dc = &self.gfx.dc;
+        if self.stale {
+            // SAFETY: both bitmaps belong to the same device and have the same size.
+            unsafe { composite.CopyFromBitmap(None, &self.shot, None)? };
+            self.applied = 0;
+            self.stale = false;
+        }
+        let items = self.doc.items();
+        for a in &items[self.applied.min(items.len())..] {
+            // Blur and pixelate read the picture, which is only possible outside a draw session.
+            let baked = self.painter.annot.bake(&self.gfx, &composite, a)?;
+            // SAFETY: the draw calls are bracketed by BeginDraw/EndDraw, which also runs when
+            // drawing fails half way.
+            let (drawn, ended) = unsafe {
+                dc.SetTarget(&composite);
+                dc.BeginDraw();
+                let drawn = self.painter.annot.draw(&self.gfx, a, baked.as_ref());
+                let ended = dc.EndDraw(None, None);
+                dc.SetTarget(None::<&ID2D1Image>);
+                (drawn, ended)
+            };
+            drawn?;
+            ended?;
+        }
+        self.applied = items.len();
+        Ok(())
+    }
+
+    /// The bitmap showing the screenshot with all committed annotations.
+    fn base(&self) -> &ID2D1Bitmap1 {
+        match &self.composite {
+            Some(c) if !self.doc.is_empty() => c,
+            _ => &self.shot,
+        }
+    }
+
+    fn render(&mut self) -> Result<()> {
+        self.sync_composite()?;
         let sel = self.selection.rect();
         let label = sel.map(|s| {
             let anchor = if self.selection.is_dragging() {
@@ -290,15 +450,56 @@ impl Overlay {
             };
             (format!("{} \u{d7} {}", s.width(), s.height()), anchor)
         });
+
+        let pen_style = Style {
+            color: self.pen.color,
+            width: self.pen.width,
+        };
+        let (preview, caret) = match (&self.gesture, self.text_preview()) {
+            (_, Some((a, caret))) => (Some(a), caret),
+            (Some(g), None) => (
+                g.shape(&self.pen).map(|shape| Annotation {
+                    id: 0,
+                    shape,
+                    style: pen_style,
+                }),
+                None,
+            ),
+            (None, None) => (None, None),
+        };
+
+        let layout = self.toolbar_layout();
+        let flyout = layout.as_ref().and_then(|l| self.flyout_layout(l));
+        let tooltip = layout.as_ref().and_then(|l| self.tooltip(l));
+        let toolbar = layout.as_ref().map(|layout| ToolbarView {
+            layout,
+            active: self.effective_tool(),
+            hover: self.hover,
+            pen_color: self.pen.color,
+            font_color: self.font.color,
+            can_undo: self.doc.can_undo(),
+            can_redo: self.doc.can_redo(),
+            flyout_open: flyout.is_some(),
+        });
+        let flyout_view = flyout.as_ref().map(|flyout| FlyoutView {
+            flyout,
+            values: flyout::Slider::ALL.map(|s| (s, self.slider_value(s))),
+        });
+
         self.painter.render(
             &self.gfx,
             &self.surface,
             &Scene {
-                shot: &self.shot,
+                base: self.base(),
                 size: self.size,
                 selection: sel,
                 dim: self.dim,
                 label,
+                preview: preview.as_ref(),
+                caret,
+                toolbar,
+                flyout: flyout_view,
+                tooltip,
             },
         )
     }
@@ -310,10 +511,12 @@ impl Overlay {
         }
     }
 
-    /// The selected region as an image.
-    fn export(&self) -> Result<Image> {
+    /// The selected region with its annotations as an image.
+    fn export(&mut self) -> Result<Image> {
+        self.commit_text();
+        self.sync_composite()?;
         let rect = self.selection.rect().context("nothing is selected")?;
-        self.gfx.read_back(&self.shot, rect)
+        self.gfx.read_back(self.base(), rect)
     }
 
     fn handle(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Step {
@@ -333,7 +536,7 @@ impl Overlay {
             }
             WM_ERASEBKGND => Step::handled(1),
             WM_SETCURSOR if loword(lparam.0 as usize) == HTCLIENT as u16 => {
-                let kind = self.selection.cursor(self.cursor);
+                let kind = self.cursor_kind();
                 // SAFETY: loading a system cursor.
                 unsafe {
                     if let Ok(c) = LoadCursorW(None, cursor_id(kind)) {
@@ -342,41 +545,31 @@ impl Overlay {
                 }
                 Step::handled(1)
             }
-            WM_LBUTTONDOWN => {
-                self.cursor = point_from_lparam(lparam);
-                self.selection.press(self.cursor);
-                // SAFETY: capturing the mouse for our own window.
-                unsafe {
-                    SetCapture(self.hwnd);
-                }
-                Step::handled(0)
-            }
-            WM_MOUSEMOVE => {
-                self.cursor = point_from_lparam(lparam);
-                if self.selection.is_dragging() {
-                    self.selection.drag_to(self.cursor);
-                    self.invalidate();
-                }
-                Step::handled(0)
-            }
-            WM_LBUTTONUP => {
-                self.cursor = point_from_lparam(lparam);
-                self.selection.drag_to(self.cursor);
-                self.selection.release();
-                // SAFETY: releasing the capture taken on button down.
-                unsafe {
-                    let _ = ReleaseCapture();
-                }
-                self.invalidate();
-                Step::handled(0)
+            WM_LBUTTONDOWN => self.on_button_down(point_from_lparam(lparam)),
+            WM_MOUSEMOVE => self.on_mouse_move(point_from_lparam(lparam)),
+            WM_LBUTTONUP => self.on_button_up(point_from_lparam(lparam)),
+            WM_MOUSEWHEEL => {
+                let delta = (wparam.0 >> 16) as u16 as i16;
+                self.on_wheel(i32::from(delta) / 120)
             }
             WM_RBUTTONUP | WM_CLOSE => Step::end(End::Cancel),
             WM_KEYDOWN | WM_SYSKEYDOWN => self.on_key(wparam.0 as u16),
+            WM_KEYUP | WM_SYSKEYUP => {
+                if wparam.0 as u16 == VK_SHIFT.0 {
+                    self.refresh_gesture();
+                }
+                Step::UNHANDLED
+            }
+            WM_CHAR => self.on_char(wparam.0 as u16),
+            WM_TIMER if wparam.0 == text::CARET_TIMER => self.on_caret_timer(),
             _ => Step::UNHANDLED,
         }
     }
 
     fn on_key(&mut self, vk: u16) -> Step {
+        if let Some(step) = self.on_text_key(vk) {
+            return step;
+        }
         let shift = key_down(VK_SHIFT.0);
         let mut action = self.hotkeys.action_for(vk, modifiers(true));
         let is_move = |a: Option<CaptureAction>| {
@@ -403,12 +596,27 @@ impl Overlay {
             return Step::UNHANDLED;
         };
         match action {
+            CaptureAction::Cancel if self.flyout_open => {
+                self.flyout_open = false;
+                self.invalidate();
+                Step::handled(0)
+            }
             CaptureAction::Cancel => Step::end(End::Cancel),
             CaptureAction::MoveUp => self.nudge(0, -step),
             CaptureAction::MoveDown => self.nudge(0, step),
             CaptureAction::MoveLeft => self.nudge(-step, 0),
             CaptureAction::MoveRight => self.nudge(step, 0),
-            CaptureAction::ChangeTool | CaptureAction::Undo | CaptureAction::Redo => {
+            CaptureAction::ChangeTool => {
+                self.flyout_open = false;
+                self.set_tool(self.tool.next());
+                Step::handled(0)
+            }
+            CaptureAction::Undo => {
+                self.undo();
+                Step::handled(0)
+            }
+            CaptureAction::Redo => {
+                self.redo();
                 Step::handled(0)
             }
             _ if self.selection.rect().is_some() => Step::end(End::Action(action)),
@@ -421,6 +629,49 @@ impl Overlay {
             self.invalidate();
         }
         Step::handled(0)
+    }
+}
+
+/// Runs `f` on the overlay unless it is gone or currently borrowed.
+fn with_overlay<R>(f: impl FnOnce(&mut Overlay) -> R) -> Option<R> {
+    OVERLAY.with(|cell| {
+        let mut guard = cell.try_borrow_mut().ok()?;
+        guard.as_mut().map(f)
+    })
+}
+
+/// Shows a system dialog owned by the overlay. The overlay is not borrowed meanwhile, so it
+/// keeps painting.
+fn run_modal(hwnd: HWND, modal: Modal) {
+    match modal {
+        Modal::Color => {
+            let Some(current) = with_overlay(|o| o.pen.color) else {
+                return;
+            };
+            let picked = dialogs::choose_color(hwnd, current);
+            with_overlay(|o| {
+                if let Some(c) = picked {
+                    o.pen.color = c;
+                }
+            });
+        }
+        Modal::Font => {
+            let Some(current) = with_overlay(|o| o.font.clone()) else {
+                return;
+            };
+            let picked = dialogs::choose_font(hwnd, &current);
+            with_overlay(|o| {
+                if let Some(f) = picked {
+                    o.font = f;
+                }
+            });
+        }
+    }
+    // SAFETY: the window is still ours; the dialog is closed.
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
+        let _ = SetFocus(Some(hwnd));
+        let _ = InvalidateRect(Some(hwnd), None, false);
     }
 }
 
@@ -443,6 +694,8 @@ unsafe extern "system" fn wnd_proc(
     };
     if let Some(end) = step.end {
         finish(end);
+    } else if let Some(modal) = step.modal {
+        run_modal(hwnd, modal);
     }
     match step.result {
         Some(r) => r,
@@ -466,6 +719,10 @@ fn finish(end: End) {
             }
         },
     };
+    let settings = ToolSettings {
+        pen: overlay.pen.clone(),
+        font: overlay.font.clone(),
+    };
     let done = overlay.done.take();
     let hwnd = overlay.hwnd;
     drop(overlay);
@@ -474,7 +731,7 @@ fn finish(end: End) {
         let _ = DestroyWindow(hwnd);
     }
     if let Some(done) = done {
-        done(outcome);
+        done(outcome, settings);
     }
 }
 
