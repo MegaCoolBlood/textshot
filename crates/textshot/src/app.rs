@@ -1,6 +1,8 @@
 //! Application core: the hidden main window, tray icon, global hotkeys and their actions.
 
+use crate::gfx::Gfx;
 use crate::image::Image;
+use crate::overlay::{self, Outcome};
 use crate::paths::AppPaths;
 use crate::win::tray::{self, MenuItem, WM_TRAY};
 use crate::win::util::{hiword, loword, pcwstr, wide};
@@ -10,7 +12,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-use textshot_core::config::{Config, GlobalAction};
+use textshot_core::config::{CaptureAction, Config, GlobalAction};
+use textshot_core::geometry::PointI;
 use textshot_core::hotkey::{Hotkey, Modifiers};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
@@ -62,6 +65,7 @@ pub struct App {
     hwnd: Cell<HWND>,
     cfg: RefCell<Config>,
     paths: AppPaths,
+    gfx: RefCell<Option<Rc<Gfx>>>,
     /// The most recent full-screen capture, shown again by "last screenshot".
     last: RefCell<Option<Arc<Image>>>,
 }
@@ -168,20 +172,64 @@ impl App {
         }
     }
 
-    /// Freezes the screen for the selection overlay.
+    fn gfx(&self) -> Result<Rc<Gfx>> {
+        if let Some(g) = self.gfx.borrow().as_ref() {
+            return Ok(g.clone());
+        }
+        let t = Instant::now();
+        let g = Rc::new(Gfx::new()?);
+        log::info!("graphics devices created in {:?}", t.elapsed());
+        *self.gfx.borrow_mut() = Some(g.clone());
+        Ok(g)
+    }
+
+    /// Freezes the screen and shows the selection overlay.
     fn start_capture(&self) -> Result<()> {
         let t = Instant::now();
-        let img = capture::capture_virtual_screen()?;
+        let gfx = self.gfx()?;
+        let img = Arc::new(capture::capture_virtual_screen()?);
         log::info!("captured {}x{} in {:?}", img.width, img.height, t.elapsed());
-        *self.last.borrow_mut() = Some(Arc::new(img));
-        Ok(())
+        *self.last.borrow_mut() = Some(img.clone());
+        self.show_overlay(gfx, &img)
     }
 
     fn show_last(&self) -> Result<()> {
-        if self.last.borrow().is_none() {
-            bail!("There is no screenshot yet");
+        let img = self
+            .last
+            .borrow()
+            .clone()
+            .ok_or_else(|| anyhow!("There is no screenshot yet"))?;
+        self.show_overlay(self.gfx()?, &img)
+    }
+
+    fn show_overlay(&self, gfx: Rc<Gfx>, image: &Image) -> Result<()> {
+        let screen = capture::virtual_screen();
+        let cfg = self.cfg.borrow().clone();
+        overlay::open(
+            gfx,
+            image,
+            PointI::new(screen.left, screen.top),
+            &cfg,
+            Box::new(|outcome| {
+                with_app(|a| a.on_overlay_done(outcome));
+            }),
+        )
+    }
+
+    fn on_overlay_done(&self, outcome: Outcome) {
+        let Outcome::Finished { action, image } = outcome else {
+            return;
+        };
+        let result = match action {
+            CaptureAction::ScreenshotToClipboard => {
+                clipboard::set_image(self.hwnd.get(), Arc::new(image))
+            }
+            other => Err(anyhow!("\"{}\" is not implemented yet", other.label())),
+        };
+        if let Err(e) = result {
+            log::error!("{action:?} failed: {e:#}");
+            tray::balloon(self.hwnd.get(), "TextShot", &format!("{e:#}"), true);
         }
-        Ok(())
     }
 
     fn copy_full_screenshot(&self) -> Result<()> {
@@ -424,6 +472,7 @@ pub fn run(paths: AppPaths, launch: Launch) -> Result<()> {
         hwnd: Cell::new(HWND::default()),
         cfg: RefCell::new(cfg),
         paths,
+        gfx: RefCell::new(None),
         last: RefCell::new(None),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
@@ -432,6 +481,11 @@ pub fn run(paths: AppPaths, launch: Launch) -> Result<()> {
 
     tray::add(hwnd)?;
     app.register_hotkeys();
+    if app.cfg.borrow().general.prewarm {
+        if let Err(e) = app.gfx() {
+            log::warn!("cannot prepare the graphics devices: {e:#}");
+        }
+    }
     if launch.capture {
         app.run_action(GlobalAction::MakeScreenshot);
     }

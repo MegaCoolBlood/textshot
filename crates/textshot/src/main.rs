@@ -4,9 +4,11 @@
 
 mod app;
 mod cli;
+mod gfx;
 mod image;
 mod logger;
 mod ocr_cli;
+mod overlay;
 mod paths;
 mod win;
 

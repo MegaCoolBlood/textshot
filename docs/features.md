@@ -12,19 +12,20 @@ implemented **and** verified in the Rust rewrite. "Improvement" items go beyond 
 - [ ] Autostart toggle (original installer wrote `HKCU\...\Run`)
 
 ## Global hotkeys (defaults of the original)
-- [ ] Make screenshot - `PrintScreen`
+- [x] Make screenshot - `PrintScreen`
 - [x] Full screenshot to clipboard - `Ctrl+PrintScreen`
 - [x] Active window screenshot to clipboard - `Shift+PrintScreen`
-- [ ] Last screenshot - `Ctrl+Shift+PrintScreen`
+- [x] Last screenshot - `Ctrl+Shift+PrintScreen`
 - [ ] Open temp folder - `Ctrl+Alt+PrintScreen`
 
 ## Selection overlay
-- [ ] Frozen screenshot of the whole virtual desktop is shown
-- [ ] Area outside the selection is dimmed, selection has a red border
-- [ ] Live size label `W x H` next to the cursor
-- [ ] Drag to select; `Esc` cancels (also before the first click)
-- [ ] Move the selection by dragging inside, resize by 8 handles with matching cursors
-- [ ] Nudge the selection with the arrow keys (1 px)
+- [x] Frozen screenshot of the whole virtual desktop is shown
+- [x] Area outside the selection is dimmed, selection has a red border
+- [x] Live size label `W x H` next to the cursor
+- [x] Drag to select; `Esc` cancels (also before the first click)
+- [x] Move the selection by dragging inside, resize by 8 handles with matching cursors
+- [x] Nudge the selection with the arrow keys (1 px)
+- [x] Improvement: `Shift` + arrow keys nudge by 10 px; right click cancels
 - [ ] Toolbar placed next to the selection and kept inside the monitor under the cursor
 
 ## Annotation tools
