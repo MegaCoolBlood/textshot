@@ -1,0 +1,27 @@
+# Changelog
+
+All notable changes are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
+and the project uses [Semantic Versioning](https://semver.org/).
+
+## [0.1.0] - Unreleased
+
+First version of the Rust rewrite of the AutoIt tool; it has every feature of the original (see
+[docs/features.md](docs/features.md) for the checklist and for what is verified).
+
+### Added
+- Region, full-desktop, active-window and last-screenshot capture with global hotkeys, tray icon and menu
+- Frozen-desktop selection overlay (Direct2D): move/resize/nudge, live size label, toolbar
+- Annotation: rectangle, block, blur, pixelate, line, arrow, free-hand, text; color with alpha, pen size, font;
+  undo and redo
+- Outputs: clipboard (DIB and lazily encoded PNG), save with numbering, open, Google search of the recognized text,
+  Google Lens
+- OCR with the built-in Windows engine (default) and Tesseract (language, PSM, OEM, pre-config, command line);
+  `textshot ocr <image>` on the command line
+- Options dialog with hotkey recording, autostart, OCR options; settings in `config.toml`, import of the legacy
+  `settings.ini`, portable mode via `portable.flag`
+- `scripts/package.ps1` builds the portable zip
+
+### Performance
+- The screenshot is captured with DXGI desktop duplication and stays on the GPU: capture 19-34 ms instead of
+  120-140 ms with GDI, hotkey to visible overlay 40-51 ms (about 170 ms before); GDI remains as fallback
+- `prewarm = false` releases the graphics devices and trims the memory after each capture

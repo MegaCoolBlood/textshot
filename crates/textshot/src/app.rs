@@ -21,7 +21,9 @@ use windows::Win32::Foundation::{
     WPARAM,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{
+    CreateMutexW, GetCurrentProcess, SetProcessWorkingSetSize,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
     MOD_SHIFT, MOD_WIN,
@@ -272,6 +274,12 @@ impl App {
         };
         *self.last.borrow_mut() = last;
         *self.gfx.borrow_mut() = None;
+        // This mode prefers a small footprint over latency: hand the pages of the dropped devices
+        // back to Windows instead of keeping them in the working set.
+        // SAFETY: trimming the working set of the current process has no preconditions.
+        unsafe {
+            let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+        }
     }
 
     /// Keeps the pen and font of the last capture for the next one.
