@@ -1,0 +1,453 @@
+//! Application core: the hidden main window, tray icon, global hotkeys and their actions.
+
+use crate::image::Image;
+use crate::paths::AppPaths;
+use crate::win::tray::{self, MenuItem, WM_TRAY};
+use crate::win::util::{hiword, loword, pcwstr, wide};
+use crate::win::{capture, clipboard, shell, wic};
+use anyhow::{anyhow, bail, Context, Result};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+use textshot_core::config::{Config, GlobalAction};
+use textshot_core::hotkey::{Hotkey, Modifiers};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT,
+    WPARAM,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+    MOD_SHIFT, MOD_WIN,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
+    LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
+    TranslateMessage, CW_USEDEFAULT, IDC_ARROW, MSG, WM_COMMAND, WM_DESTROY, WM_DESTROYCLIPBOARD,
+    WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_RENDERALLFORMATS, WM_RENDERFORMAT, WNDCLASSEXW,
+    WS_EX_TOOLWINDOW, WS_POPUP,
+};
+
+const CLASS_NAME: PCWSTR = w!("TextShot.MainWindow");
+const MUTEX_NAME: PCWSTR = w!("Local\\TextShot.SingleInstance");
+
+const ID_CAPTURE: usize = 1001;
+const ID_LAST: usize = 1002;
+const ID_OPEN_FOLDER: usize = 1003;
+const ID_EXIT: usize = 1099;
+
+/// Window messages registered with the system.
+struct Messages {
+    taskbar_created: u32,
+    capture: u32,
+    quit: u32,
+}
+
+fn messages() -> &'static Messages {
+    static M: OnceLock<Messages> = OnceLock::new();
+    // SAFETY: registering window messages has no preconditions.
+    M.get_or_init(|| unsafe {
+        Messages {
+            taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
+            capture: RegisterWindowMessageW(w!("TextShot.Capture")),
+            quit: RegisterWindowMessageW(w!("TextShot.Quit")),
+        }
+    })
+}
+
+pub struct App {
+    hwnd: Cell<HWND>,
+    cfg: RefCell<Config>,
+    paths: AppPaths,
+    /// The most recent full-screen capture, shown again by "last screenshot".
+    last: RefCell<Option<Arc<Image>>>,
+}
+
+thread_local! {
+    static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` with the application object. The thread-local borrow is released first so that
+/// handlers may start nested message loops.
+fn with_app<R>(f: impl FnOnce(&Rc<App>) -> R) -> Option<R> {
+    let app = APP.with(|a| a.borrow().clone())?;
+    Some(f(&app))
+}
+
+fn hotkey_label(hk: Hotkey) -> String {
+    format!("\t{hk}")
+}
+
+fn modifiers(m: Modifiers) -> HOT_KEY_MODIFIERS {
+    let mut out = MOD_NOREPEAT;
+    for (flag, win) in [
+        (Modifiers::CTRL, MOD_CONTROL),
+        (Modifiers::ALT, MOD_ALT),
+        (Modifiers::SHIFT, MOD_SHIFT),
+        (Modifiers::WIN, MOD_WIN),
+    ] {
+        if m.contains(flag) {
+            out |= win;
+        }
+    }
+    out
+}
+
+impl App {
+    fn hotkey_id(action: GlobalAction) -> i32 {
+        GlobalAction::ALL
+            .iter()
+            .position(|a| *a == action)
+            .map_or(0, |i| i as i32 + 1)
+    }
+
+    fn register_hotkeys(&self) {
+        let cfg = self.cfg.borrow();
+        let mut failed = Vec::new();
+        for action in GlobalAction::ALL {
+            let hk = cfg.hotkeys.global.get(action);
+            // SAFETY: the window belongs to this thread.
+            let r = unsafe {
+                RegisterHotKey(
+                    Some(self.hwnd.get()),
+                    Self::hotkey_id(action),
+                    modifiers(hk.mods),
+                    u32::from(hk.vk),
+                )
+            };
+            if let Err(e) = r {
+                log::warn!("cannot register {} for {action:?}: {e}", hk);
+                failed.push(format!("{} ({})", hk, action.label()));
+            }
+        }
+        if !failed.is_empty() {
+            tray::balloon(
+                self.hwnd.get(),
+                "TextShot",
+                &format!(
+                    "These hotkeys are used by another program:\n{}",
+                    failed.join("\n")
+                ),
+                true,
+            );
+        }
+    }
+
+    fn unregister_hotkeys(&self) {
+        for action in GlobalAction::ALL {
+            // SAFETY: unregistering an id that was never registered just fails.
+            unsafe {
+                let _ = UnregisterHotKey(Some(self.hwnd.get()), Self::hotkey_id(action));
+            }
+        }
+    }
+
+    fn on_hotkey(&self, id: i32) {
+        if let Some(action) = GlobalAction::ALL
+            .into_iter()
+            .find(|a| Self::hotkey_id(*a) == id)
+        {
+            self.run_action(action);
+        }
+    }
+
+    fn run_action(&self, action: GlobalAction) {
+        let result = match action {
+            GlobalAction::MakeScreenshot => self.start_capture(),
+            GlobalAction::FullScreenshot => self.copy_full_screenshot(),
+            GlobalAction::WindowScreenshot => self.copy_window_screenshot(),
+            GlobalAction::LastScreenshot => self.show_last(),
+            GlobalAction::OpenFolder => self.open_folder(),
+        };
+        if let Err(e) = result {
+            log::error!("{action:?} failed: {e:#}");
+            tray::balloon(self.hwnd.get(), "TextShot", &format!("{e:#}"), true);
+        }
+    }
+
+    /// Freezes the screen for the selection overlay.
+    fn start_capture(&self) -> Result<()> {
+        let t = Instant::now();
+        let img = capture::capture_virtual_screen()?;
+        log::info!("captured {}x{} in {:?}", img.width, img.height, t.elapsed());
+        *self.last.borrow_mut() = Some(Arc::new(img));
+        Ok(())
+    }
+
+    fn show_last(&self) -> Result<()> {
+        if self.last.borrow().is_none() {
+            bail!("There is no screenshot yet");
+        }
+        Ok(())
+    }
+
+    fn copy_full_screenshot(&self) -> Result<()> {
+        let img = capture::capture_virtual_screen()?;
+        clipboard::set_image(self.hwnd.get(), Arc::new(img))
+    }
+
+    fn copy_window_screenshot(&self) -> Result<()> {
+        let rect = capture::foreground_window_rect()
+            .ok_or_else(|| anyhow!("There is no active window"))?;
+        let img = capture::capture(rect)?;
+        clipboard::set_image(self.hwnd.get(), Arc::new(img))
+    }
+
+    fn save_folder(&self) -> std::path::PathBuf {
+        let cfg = self.cfg.borrow();
+        let configured = std::path::PathBuf::from(&cfg.general.last_save_folder);
+        if !cfg.general.last_save_folder.is_empty() && configured.is_dir() {
+            configured
+        } else {
+            shell::pictures_folder().unwrap_or_else(|| self.paths.temp_dir.clone())
+        }
+    }
+
+    fn open_folder(&self) -> Result<()> {
+        shell::open_path(&self.save_folder())
+    }
+
+    fn show_menu(&self) {
+        let cfg = self.cfg.borrow();
+        let g = &cfg.hotkeys.global;
+        let items = [
+            MenuItem::new(
+                ID_CAPTURE,
+                format!("Make screenshot{}", hotkey_label(g.make_screenshot)),
+            ),
+            MenuItem::new(
+                ID_LAST,
+                format!("Last screenshot{}", hotkey_label(g.last_screenshot)),
+            )
+            .enabled(self.last.borrow().is_some()),
+            MenuItem::new(
+                ID_OPEN_FOLDER,
+                format!("Open screenshot folder{}", hotkey_label(g.open_folder)),
+            ),
+            MenuItem::separator(),
+            MenuItem::new(ID_EXIT, "Exit"),
+        ];
+        drop(cfg);
+        tray::show_menu(self.hwnd.get(), &items);
+    }
+
+    fn on_command(&self, id: usize) {
+        match id {
+            ID_CAPTURE => self.run_action(GlobalAction::MakeScreenshot),
+            ID_LAST => self.run_action(GlobalAction::LastScreenshot),
+            ID_OPEN_FOLDER => self.run_action(GlobalAction::OpenFolder),
+            // SAFETY: closing our own window from its message handler.
+            ID_EXIT => unsafe {
+                let _ = DestroyWindow(self.hwnd.get());
+            },
+            _ => {}
+        }
+    }
+
+    fn on_tray(&self, mouse_message: u32) {
+        match mouse_message {
+            WM_LBUTTONUP => self.run_action(GlobalAction::MakeScreenshot),
+            WM_RBUTTONUP => self.show_menu(),
+            _ => {}
+        }
+    }
+}
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let m = messages();
+    if msg == m.taskbar_created {
+        if let Err(e) = tray::add(hwnd) {
+            log::warn!("cannot re-add the tray icon: {e:#}");
+        }
+        return LRESULT(0);
+    }
+    if msg == m.capture {
+        with_app(|a| a.run_action(GlobalAction::MakeScreenshot));
+        return LRESULT(0);
+    }
+    if msg == m.quit {
+        // SAFETY: closing our own window.
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        return LRESULT(0);
+    }
+    match msg {
+        WM_HOTKEY => {
+            with_app(|a| a.on_hotkey(wparam.0 as i32));
+            LRESULT(0)
+        }
+        WM_TRAY => {
+            with_app(|a| a.on_tray(loword(lparam.0 as usize).into()));
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            if hiword(wparam.0) == 0 {
+                with_app(|a| a.on_command(usize::from(loword(wparam.0))));
+            }
+            LRESULT(0)
+        }
+        WM_RENDERFORMAT => {
+            clipboard::on_render_format(wparam.0 as u32);
+            LRESULT(0)
+        }
+        WM_RENDERALLFORMATS => {
+            clipboard::on_render_all_formats(hwnd);
+            LRESULT(0)
+        }
+        WM_DESTROYCLIPBOARD => {
+            clipboard::on_destroy_clipboard();
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            // SAFETY: ends the message loop of this thread.
+            unsafe { PostQuitMessage(0) };
+            LRESULT(0)
+        }
+        // SAFETY: default processing for everything else.
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// Holds the named mutex that marks the running instance.
+struct InstanceGuard(HANDLE);
+
+impl Drop for InstanceGuard {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from CreateMutexW.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// `Some` if this is the first instance.
+fn acquire_instance() -> Result<Option<InstanceGuard>> {
+    // SAFETY: the name is a valid NUL-terminated string.
+    unsafe {
+        let h =
+            CreateMutexW(None, false, MUTEX_NAME).context("cannot create the instance mutex")?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            let _ = CloseHandle(h);
+            return Ok(None);
+        }
+        Ok(Some(InstanceGuard(h)))
+    }
+}
+
+/// Finds the main window of the running instance, waiting briefly while it starts up.
+fn find_running_window() -> Option<HWND> {
+    for _ in 0..40 {
+        // SAFETY: plain lookup by class name.
+        if let Ok(h) = unsafe { FindWindowW(CLASS_NAME, PCWSTR::null()) } {
+            return Some(h);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    None
+}
+
+fn create_main_window(app_ptr: *const App) -> Result<HWND> {
+    // SAFETY: standard window class registration and creation; `app_ptr` outlives the window.
+    unsafe {
+        let hinst: HINSTANCE = GetModuleHandleW(None)?.into();
+        let class = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(wnd_proc),
+            hInstance: hinst,
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            lpszClassName: CLASS_NAME,
+            ..Default::default()
+        };
+        if RegisterClassExW(&class) == 0 {
+            bail!("cannot register the main window class");
+        }
+        let title = wide("TextShot");
+        Ok(CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            CLASS_NAME,
+            pcwstr(&title),
+            WS_POPUP,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            0,
+            0,
+            None,
+            None,
+            Some(hinst),
+            Some(app_ptr.cast()),
+        )?)
+    }
+}
+
+/// What the process should do after parsing the command line.
+pub struct Launch {
+    pub capture: bool,
+    pub quit: bool,
+}
+
+/// Starts the application, or forwards the request to the instance that is already running.
+pub fn run(paths: AppPaths, launch: Launch) -> Result<()> {
+    wic::init_com();
+    let Some(_instance) = acquire_instance()? else {
+        let hwnd = find_running_window()
+            .ok_or_else(|| anyhow!("another instance is starting but did not appear"))?;
+        let m = messages();
+        let msg = if launch.quit {
+            m.quit
+        } else if launch.capture {
+            m.capture
+        } else {
+            log::info!("TextShot is already running");
+            return Ok(());
+        };
+        // SAFETY: posting a registered message to a foreign window is always allowed.
+        unsafe { PostMessageW(Some(hwnd), msg, WPARAM(0), LPARAM(0)) }
+            .context("cannot reach the running instance")?;
+        return Ok(());
+    };
+    if launch.quit {
+        log::info!("no running instance to quit");
+        return Ok(());
+    }
+
+    let cfg = paths.load_config();
+    let app = Rc::new(App {
+        hwnd: Cell::new(HWND::default()),
+        cfg: RefCell::new(cfg),
+        paths,
+        last: RefCell::new(None),
+    });
+    APP.with(|a| *a.borrow_mut() = Some(app.clone()));
+    let hwnd = create_main_window(Rc::as_ptr(&app))?;
+    app.hwnd.set(hwnd);
+
+    tray::add(hwnd)?;
+    app.register_hotkeys();
+    if launch.capture {
+        app.run_action(GlobalAction::MakeScreenshot);
+    }
+    log::info!("TextShot {} is running", env!("CARGO_PKG_VERSION"));
+
+    // SAFETY: the standard message loop; `msg` is only used by this thread.
+    unsafe {
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    app.unregister_hotkeys();
+    tray::remove(hwnd);
+    APP.with(|a| *a.borrow_mut() = None);
+    Ok(())
+}
