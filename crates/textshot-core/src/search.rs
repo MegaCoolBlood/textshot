@@ -48,9 +48,40 @@ pub fn search_url(template: &str, text: &str) -> String {
     template.replace("{query}", &encode_query(&query))
 }
 
+/// Whether a browser window title belongs to the Google Lens page. Lens may open as its own
+/// page ("Google Lens") or as a dialog on the Google start page, whose title is just "Google".
+/// The browser name at the end of the title is ignored.
+pub fn is_lens_page_title(title: &str) -> bool {
+    let normalized = title.replace(['\u{2013}', '\u{2014}'], "-").to_lowercase();
+    let page = normalized.split(" - ").next().unwrap_or("").trim();
+    page == "google" || page == "lens" || page.starts_with("google lens")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recognizes_lens_page_titles() {
+        for title in [
+            "Google Lens - Google Chrome",
+            "Google - https://www.google.com/ - Google Chrome",
+            "Google \u{2014} Mozilla Firefox",
+            "Google - Profile 1 \u{2013} Microsoft Edge",
+            "Lens",
+        ] {
+            assert!(is_lens_page_title(title), "{title}");
+        }
+        for title in [
+            "",
+            "Unbenannt - Google Chrome",
+            "Google Docs - Google Chrome",
+            "Lens cleaning tips - Google Chrome",
+            "Explorer",
+        ] {
+            assert!(!is_lens_page_title(title), "{title}");
+        }
+    }
 
     #[test]
     fn encodes_reserved_and_non_ascii() {

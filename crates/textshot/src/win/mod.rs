@@ -1,3 +1,4 @@
+pub mod browser;
 pub mod capture;
 pub mod clipboard;
 pub mod console;

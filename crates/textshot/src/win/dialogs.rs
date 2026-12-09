@@ -1,17 +1,27 @@
-//! The system color and font dialogs.
+//! The system color, font and save dialogs.
 
 use std::cell::Cell;
+use std::path::{Path, PathBuf};
 
+use anyhow::{Context, Result};
 use textshot_core::color::Rgba;
 use textshot_core::config::FontConfig;
-use windows::Win32::Foundation::{COLORREF, HWND};
+use textshot_core::naming::ImageFormat;
+use windows::core::{HRESULT, PCWSTR};
+use windows::Win32::Foundation::{COLORREF, ERROR_CANCELLED, HWND};
 use windows::Win32::Graphics::Gdi::{DEFAULT_CHARSET, LOGFONTW};
+use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Controls::Dialogs::{
     ChooseColorW, ChooseFontW, CC_FULLOPEN, CC_RGBINIT, CF_EFFECTS, CF_INITTOLOGFONTSTRUCT,
     CF_SCREENFONTS, CHOOSECOLORW, CHOOSEFONTW,
 };
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+use windows::Win32::UI::Shell::{
+    FileSaveDialog, IFileSaveDialog, IShellItem, SHCreateItemFromParsingName, FOS_FORCEFILESYSTEM,
+    FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH,
+};
 
-use crate::win::util::{copy_to_fixed, from_wide};
+use crate::win::util::{copy_to_fixed, from_wide, wide};
 
 thread_local! {
     /// The custom colors of the dialog survive between invocations.
@@ -75,4 +85,95 @@ pub fn choose_font(owner: HWND, current: &FontConfig) -> Option<FontConfig> {
         strikeout: lf.lfStrikeOut != 0,
         color: Rgba::from_colorref(cf.rgbColors.0).with_alpha(current.color.a),
     })
+}
+
+/// The file chosen in the save dialog and the format it will be written in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveChoice {
+    pub path: PathBuf,
+    pub format: ImageFormat,
+}
+
+/// Shows the "Save Image" dialog in `folder` with `file_name` preselected. Returns `None` if
+/// the user cancels. The format follows an extension typed by the user, else the selected
+/// file type, which is then appended to the name.
+pub fn save_image(
+    owner: HWND,
+    folder: &Path,
+    file_name: &str,
+    format: ImageFormat,
+) -> Result<Option<SaveChoice>> {
+    let names: Vec<Vec<u16>> = ImageFormat::ALL
+        .iter()
+        .map(|f| wide(&format!("{} (*{})", f.description(), f.extension())))
+        .collect();
+    let patterns: Vec<Vec<u16>> = ImageFormat::ALL
+        .iter()
+        .map(|f| match f {
+            ImageFormat::Jpeg => wide("*.jpg;*.jpeg"),
+            ImageFormat::Tiff => wide("*.tif;*.tiff"),
+            other => wide(&format!("*{}", other.extension())),
+        })
+        .collect();
+    let specs: Vec<COMDLG_FILTERSPEC> = names
+        .iter()
+        .zip(&patterns)
+        .map(|(name, pattern)| COMDLG_FILTERSPEC {
+            pszName: PCWSTR(name.as_ptr()),
+            pszSpec: PCWSTR(pattern.as_ptr()),
+        })
+        .collect();
+    let index = ImageFormat::ALL
+        .iter()
+        .position(|f| *f == format)
+        .unwrap_or(0);
+
+    // SAFETY: the COM objects follow their documented call sequence; the wide strings in
+    // `specs` and the file name outlive the calls that read them.
+    unsafe {
+        let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)
+            .context("cannot create the save dialog")?;
+        dialog.SetTitle(PCWSTR(wide("Save Image").as_ptr()))?;
+        dialog.SetFileTypes(&specs)?;
+        dialog.SetFileTypeIndex(index as u32 + 1)?;
+        dialog.SetDefaultExtension(PCWSTR(wide(&format.extension()[1..]).as_ptr()))?;
+        dialog.SetFileName(PCWSTR(wide(file_name).as_ptr()))?;
+        if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(
+            PCWSTR(wide(&folder.to_string_lossy()).as_ptr()),
+            None,
+        ) {
+            let _ = dialog.SetFolder(&item);
+        }
+        let options = dialog.GetOptions()?;
+        dialog
+            .SetOptions(options | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM)?;
+
+        if let Err(e) = dialog.Show(Some(owner)) {
+            if e.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
+                return Ok(None);
+            }
+            return Err(e).context("the save dialog failed");
+        }
+        let item = dialog.GetResult()?;
+        let name = item.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let text = name.to_string();
+        CoTaskMemFree(Some(name.0.cast()));
+        let mut path = PathBuf::from(text.context("the chosen path is not valid text")?);
+
+        let selected = dialog
+            .GetFileTypeIndex()
+            .ok()
+            .and_then(|i| ImageFormat::ALL.get((i as usize).checked_sub(1)?).copied())
+            .unwrap_or(format);
+        let format = match ImageFormat::from_path(&path) {
+            Some(typed) => typed,
+            None => {
+                let mut full = path.into_os_string();
+                full.push(selected.extension());
+                path = PathBuf::from(full);
+                selected
+            }
+        };
+        Ok(Some(SaveChoice { path, format }))
+    }
 }
