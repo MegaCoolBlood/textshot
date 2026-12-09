@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+members = ["crates/textshot-core", "crates/textshot-ocr", "crates/textshot"]
+default-members = ["crates/textshot"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+license = "MIT"
+authors = ["MEGACoolBlood"]
+repository = "https://github.com/MegaCoolBlood/textshot"
+
+[workspace.dependencies]
+anyhow = "1"
+thiserror = "2"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+windows = "0.61"
+textshot-core = { path = "crates/textshot-core" }
+textshot-ocr = { path = "crates/textshot-ocr" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev]
+opt-level = 1
