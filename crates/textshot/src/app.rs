@@ -6,7 +6,7 @@ use crate::overlay;
 use crate::paths::AppPaths;
 use crate::win::tray::{self, MenuItem, WM_TRAY};
 use crate::win::util::{hiword, loword, pcwstr, wide};
-use crate::win::{capture, clipboard, shell, wic};
+use crate::win::{autostart, capture, clipboard, shell, wic};
 use anyhow::{anyhow, bail, Context, Result};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -29,11 +29,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
     LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
-    TranslateMessage, CW_USEDEFAULT, IDC_ARROW, MSG, WM_APP, WM_COMMAND, WM_DESTROY,
-    WM_DESTROYCLIPBOARD, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_RENDERALLFORMATS,
+    SetForegroundWindow, TranslateMessage, CW_USEDEFAULT, IDC_ARROW, MSG, WM_APP, WM_COMMAND,
+    WM_DESTROY, WM_DESTROYCLIPBOARD, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_RENDERALLFORMATS,
     WM_RENDERFORMAT, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
+mod ocr_options;
+mod options;
 mod outputs;
 
 const CLASS_NAME: PCWSTR = w!("TextShot.MainWindow");
@@ -46,6 +48,7 @@ const ID_CAPTURE: usize = 1001;
 const ID_LAST: usize = 1002;
 const ID_OPEN_FOLDER: usize = 1003;
 const ID_SAVE_CLIPBOARD: usize = 1004;
+const ID_OPTIONS: usize = 1006;
 const ID_EXIT: usize = 1099;
 
 /// Window messages registered with the system.
@@ -74,6 +77,8 @@ pub struct App {
     gfx: RefCell<Option<Rc<Gfx>>>,
     /// The most recent full-screen capture, shown again by "last screenshot".
     last: RefCell<Option<Arc<Image>>>,
+    /// An options dialog is open; hotkeys and menu commands are ignored meanwhile.
+    dialog_open: Cell<bool>,
 }
 
 thread_local! {
@@ -165,6 +170,9 @@ impl App {
     }
 
     fn run_action(&self, action: GlobalAction) {
+        if self.dialog_open.get() {
+            return;
+        }
         let result = match action {
             GlobalAction::MakeScreenshot => self.start_capture(),
             GlobalAction::FullScreenshot => self.copy_full_screenshot(),
@@ -281,17 +289,90 @@ impl App {
             MenuItem::new(ID_SAVE_CLIPBOARD, "Save clipboard image...")
                 .enabled(clipboard::has_image()),
             MenuItem::separator(),
+            MenuItem::new(ID_OPTIONS, "Options..."),
             MenuItem::new(ID_EXIT, "Exit"),
         ];
         drop(cfg);
         tray::show_menu(self.hwnd.get(), &items);
     }
 
+    /// Shows the options dialog and applies the result.
+    fn open_options(&self) {
+        if self.dialog_open.replace(true) {
+            return;
+        }
+        let hwnd = self.hwnd.get();
+        // SAFETY: bringing our own hidden window to the front so the dialog is not buried.
+        unsafe {
+            let _ = SetForegroundWindow(hwnd);
+        }
+        // Registered hotkeys would swallow the keys the hotkey boxes are meant to record.
+        self.unregister_hotkeys();
+        let current = self.cfg.borrow().clone();
+        if let Some(edited) = options::show(hwnd, &self.paths.config_dir, current) {
+            self.apply_config(edited);
+        }
+        self.register_hotkeys();
+        self.dialog_open.set(false);
+    }
+
+    /// Makes `new` the active configuration and stores it.
+    fn apply_config(&self, mut new: Config) {
+        new.sanitize();
+        let before = self.cfg.borrow().general.autostart;
+        if new.general.autostart != before {
+            if let Err(e) = self.set_autostart(new.general.autostart) {
+                log::warn!("autostart: {e:#}");
+                tray::balloon(
+                    self.hwnd.get(),
+                    "TextShot",
+                    &format!("Cannot change the start with Windows setting: {e:#}"),
+                    true,
+                );
+                new.general.autostart = before;
+            }
+        }
+        if new.general.prewarm {
+            if let Err(e) = self.gfx() {
+                log::warn!("cannot prepare the graphics devices: {e:#}");
+            }
+        } else {
+            *self.gfx.borrow_mut() = None;
+        }
+        self.paths.save_config(&new);
+        *self.cfg.borrow_mut() = new;
+    }
+
+    fn set_autostart(&self, enabled: bool) -> Result<()> {
+        let exe = std::env::current_exe().context("cannot find the program file")?;
+        autostart::set(enabled, &exe)
+    }
+
+    /// Points the autostart entry at this program file if the user enabled it, e.g. after the
+    /// program was moved.
+    fn sync_autostart(&self) {
+        if !self.cfg.borrow().general.autostart {
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        if !autostart::is_enabled_for(&exe) {
+            if let Err(e) = autostart::set(true, &exe) {
+                log::warn!("cannot refresh the autostart entry: {e:#}");
+            }
+        }
+    }
+
     fn on_command(&self, id: usize) {
+        if self.dialog_open.get() {
+            return;
+        }
         match id {
             ID_CAPTURE => self.run_action(GlobalAction::MakeScreenshot),
             ID_LAST => self.run_action(GlobalAction::LastScreenshot),
             ID_OPEN_FOLDER => self.run_action(GlobalAction::OpenFolder),
+            ID_OPTIONS => self.open_options(),
             ID_SAVE_CLIPBOARD => {
                 if let Err(e) = self.save_clipboard() {
                     log::error!("saving the clipboard image failed: {e:#}");
@@ -492,6 +573,7 @@ pub fn run(paths: AppPaths, launch: Launch) -> Result<()> {
         paths,
         gfx: RefCell::new(None),
         last: RefCell::new(None),
+        dialog_open: Cell::new(false),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
     let hwnd = create_main_window(Rc::as_ptr(&app))?;
@@ -499,6 +581,7 @@ pub fn run(paths: AppPaths, launch: Launch) -> Result<()> {
 
     tray::add(hwnd)?;
     outputs::purge_temp_files(&app.paths.temp_dir);
+    app.sync_autostart();
     app.register_hotkeys();
     if app.cfg.borrow().general.prewarm {
         if let Err(e) = app.gfx() {

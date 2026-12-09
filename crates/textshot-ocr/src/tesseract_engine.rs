@@ -111,6 +111,26 @@ fn run_capture(configured_path: &str, args: &[&str]) -> Result<String, OcrError>
     Ok(text)
 }
 
+/// Names of the pre-configuration files (`digits`, `hocr`, ...) that ship with the installation
+/// of the configured executable.
+pub fn list_config_files(configured_path: &str) -> Vec<String> {
+    let Some(dir) = Path::new(configured_path.trim())
+        .parent()
+        .map(|p| p.join("tessdata").join("configs"))
+    else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    names.sort_unstable_by_key(|n| n.to_lowercase());
+    names
+}
+
 /// Installed language packs, from `tesseract --list-langs`.
 pub fn list_languages(configured_path: &str) -> Result<Vec<String>, OcrError> {
     Ok(parse_list_langs(&run_capture(

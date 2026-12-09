@@ -1,8 +1,11 @@
+pub mod autostart;
 pub mod browser;
 pub mod capture;
 pub mod clipboard;
 pub mod console;
 pub mod dialogs;
+pub mod form;
+pub mod hotkey_edit;
 pub mod shell;
 pub mod tray;
 pub mod util;

@@ -168,6 +168,18 @@ impl Hotkey {
         self.vk == vk && self.mods == mods
     }
 
+    /// Packs the hotkey into one integer so it can travel in a window message.
+    pub const fn pack(self) -> u32 {
+        (self.mods.0 as u32) << 16 | self.vk as u32
+    }
+
+    pub const fn unpack(packed: u32) -> Hotkey {
+        Hotkey {
+            mods: Modifiers((packed >> 16) as u8 & 0x0F),
+            vk: packed as u16,
+        }
+    }
+
     fn parse_modern(s: &str) -> Option<Hotkey> {
         let mut mods = Modifiers::NONE;
         let mut parts: Vec<&str> = s.split('+').map(str::trim).collect();
@@ -322,6 +334,19 @@ mod tests {
         assert_eq!(hk("F24").vk, 0x87);
         assert_eq!(key_name(0x87).as_deref(), Some("F24"));
         assert!("F25".parse::<Hotkey>().is_err());
+    }
+
+    #[test]
+    fn packing_round_trips() {
+        for s in [
+            "Ctrl+Alt+Shift+Win+F12",
+            "PrintScreen",
+            "Ctrl+Z",
+            "Shift+Up",
+        ] {
+            let h = hk(s);
+            assert_eq!(Hotkey::unpack(h.pack()), h);
+        }
     }
 
     #[test]
