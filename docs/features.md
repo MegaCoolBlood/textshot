@@ -5,8 +5,8 @@ implemented **and** verified in the Rust rewrite. "Improvement" items go beyond 
 
 ## Application shell
 - [x] Single instance (mutex `ScreenShotToText`)
-- [ ] Tray icon; left click starts a capture, right click opens the menu
-- [ ] Tray menu: Options, Make Screenshot, Last Screenshot, Save Clipboard, Exit
+- [x] Tray icon; left click starts a capture, right click opens the menu (verified with the real shell: `Shell_NotifyIconGetRect` finds the icon while the app runs and fails after quit; the click callbacks were posted to the window)
+- [x] Tray menu: Options, Make Screenshot, Last Screenshot, Open screenshot folder, Save Clipboard, Exit (items, shortcuts and enabled states read back from the popup menu; the commands themselves are verified individually)
 - [x] Per-monitor-v2 DPI awareness, multi-monitor, negative virtual-desktop coordinates
 - [x] Settings persistence (original: `settings.ini`), import of the legacy `settings.ini`
 - [x] Autostart toggle (original installer wrote `HKCU\...\Run`): option in the dialog; the Run-key entry is covered by a registry round-trip test, the sign-in itself was not tried
@@ -16,10 +16,11 @@ implemented **and** verified in the Rust rewrite. "Improvement" items go beyond 
 - [x] Full screenshot to clipboard - `Ctrl+PrintScreen`
 - [x] Active window screenshot to clipboard - `Shift+PrintScreen`
 - [x] Last screenshot - `Ctrl+Shift+PrintScreen`
-- [ ] Open temp folder - `Ctrl+Alt+PrintScreen`
+- [x] Open screenshot folder - `Ctrl+Alt+PrintScreen` (the hotkey message and the menu command open an Explorer window of the save folder)
 
 ## Selection overlay
 - [x] Frozen screenshot of the whole virtual desktop is shown
+- [x] Improvement: the screenshot is taken with DXGI desktop duplication and stays on the GPU (19-34 ms instead of 120-140 ms with GDI); GDI is the automatic fallback
 - [x] Area outside the selection is dimmed, selection has a red border
 - [x] Live size label `W x H` next to the cursor
 - [x] Drag to select; `Esc` cancels (also before the first click)

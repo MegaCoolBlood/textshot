@@ -22,7 +22,9 @@ tool with the goals **extreme performance** (instant overlay, no polling, no tem
 | `crates/textshot-ocr` | `OcrEngine` trait and its backends (Windows OCR, Tesseract). |
 | `crates/textshot` | The Windows application (binary `textshot.exe`): tray, hotkeys, capture, overlay, rendering, clipboard, dialogs. |
 | `assets/` | Icon and other static resources. |
-| `docs/` | Design notes and the feature checklist. |
+| `docs/` | Design notes, the feature checklist and measured performance (`performance.md`). |
+| `scripts/` | Helper scripts; `package.ps1` builds the portable release zip into `dist/`. |
+| `CHANGELOG.md` | User-visible changes per version (Keep a Changelog). Update it with every `feat`/`fix`/`perf` merge. |
 
 ## Git workflow (mandatory)
 
@@ -64,7 +66,8 @@ Run all four before every merge into `dev`. CI (`.github/workflows/ci.yml`) runs
 - **Performance first, but measure.** The hot path (hotkey -> frozen overlay visible -> action finished) must not
   poll, sleep, spawn processes, or touch the disk. Use message-driven code (`GetMessageW`, timers only while animating).
   Reuse GPU/GDI resources, allocate outside of per-frame/per-mouse-move code, and prefer `Vec::with_capacity`.
-  Document measurable budgets in `docs/performance.md` and add a timing log (`tracing`/`log` at `debug`) before optimizing.
+  Document measurable budgets in `docs/performance.md` and add a timing log (`log` at `debug`, visible with
+  `textshot.exe --verbose`) before optimizing.
 - Put all decision logic in `textshot-core` (pure functions + tests). Keep `unsafe` confined to small, commented
   wrappers in the `textshot` crate (`win/` modules); every `unsafe` block needs a `// SAFETY:` comment.
 - No `unwrap()`/`expect()` on fallible runtime paths (I/O, Win32, COM). Use `anyhow` in the app and
@@ -83,6 +86,9 @@ Run all four before every merge into `dev`. CI (`.github/workflows/ci.yml`) runs
 - Every bug fix starts with a failing test (when feasible for non-UI logic).
 - UI/GDI code is verified by building, running the exe and, where possible, by rendering to an offscreen bitmap and
   asserting on pixels. Describe manual smoke-test steps in the PR/commit body when automated checks are impossible.
+- Some tests briefly open real windows (dialogs, a colored swatch for the capture test) and the capture test needs
+  a real desktop; it returns early when desktop duplication is unavailable (for example without a GPU). Do not
+  send keystrokes or clicks to other applications in tests or manual checks; post messages to our own windows.
 - `dev` is where integration testing happens; do not merge to `main` with failing or skipped checks.
 
 ## Things that must never be committed
