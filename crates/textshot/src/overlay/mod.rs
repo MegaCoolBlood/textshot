@@ -42,9 +42,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RegisterClassExW, SetCursor, SetForegroundWindow, ShowWindow, CS_DBLCLKS, HTCLIENT, IDC_ARROW,
     IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE,
     IDC_SIZEWE, SW_SHOW, WM_CHAR, WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::gfx::{Frame, Gfx, Surface};
@@ -608,7 +608,10 @@ impl Overlay {
                 let delta = (wparam.0 >> 16) as u16 as i16;
                 self.on_wheel(i32::from(delta) / 120)
             }
-            WM_RBUTTONUP | WM_CLOSE => Step::end(End::Cancel),
+            // The right button does nothing: it used to cancel the capture, which threw the
+            // drawings away by accident.
+            WM_RBUTTONDOWN | WM_RBUTTONUP => Step::handled(0),
+            WM_CLOSE => Step::end(End::Cancel),
             WM_KEYDOWN | WM_SYSKEYDOWN => self.on_key(wparam.0 as u16),
             WM_KEYUP | WM_SYSKEYUP => {
                 if wparam.0 as u16 == VK_SHIFT.0 {

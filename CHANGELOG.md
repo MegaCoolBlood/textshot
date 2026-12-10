@@ -31,6 +31,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - A new in-capture hotkey for the list (`L`, configurable in the options dialog). The options dialog is a little
   taller again.
 
+### Changed
+- The right mouse button no longer cancels a capture; it did so anywhere in the overlay and threw the drawings
+  away by accident. `Esc` or the toolbar's cancel button cancels.
+
 ## [0.1.0] - Unreleased
 
 First version of the Rust rewrite of the AutoIt tool; it has every feature of the original (see

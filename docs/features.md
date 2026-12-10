@@ -26,7 +26,7 @@ implemented **and** verified in the Rust rewrite. "Improvement" items go beyond 
 - [x] Drag to select; `Esc` cancels (also before the first click)
 - [x] Move the selection by dragging inside, resize by 8 handles with matching cursors
 - [x] Nudge the selection with the arrow keys (1 px)
-- [x] Improvement: `Shift` + arrow keys nudge by 10 px; right click cancels
+- [x] Improvement: `Shift` + arrow keys nudge by 10 px; the right mouse button is ignored in the overlay (it cancelled the capture and lost the drawings by accident; `Esc` cancels)
 - [x] Toolbar placed next to the selection and kept inside the monitor under the cursor
 
 ## Annotation tools
