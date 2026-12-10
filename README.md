@@ -16,8 +16,8 @@ and then copy the image, save it, open it, or extract the text from it – all w
 - **Selection**: move, resize by 8 handles, nudge with the arrow keys, live `W x H` label
 - **Annotation**: rectangle, filled block, blur, line, arrow, free-hand, text; color with alpha, pen size, font; undo/redo;
   drawn elements can be edited afterwards: move (drag or arrow keys), reshape by handles (e.g. an arrow's start or
-  end point), delete, duplicate and change a text; a list of all drawings (`L`) picks, deletes, duplicates and
-  reorders them (to front / back, step by step or by drag and drop)
+  end point), delete, duplicate, change a text and restyle it (color, transparency, pen size, font); a list of all
+  drawings (`L`) picks, deletes, duplicates and reorders them (to front / back, step by step or by drag and drop)
 - **Outputs**: copy image, save (png/jpg/bmp/gif/tif), open in default viewer, copy text (OCR), Google search of the
   recognized text, Google Lens
 - **OCR**: Windows built-in OCR by default (no installation, very fast); Tesseract optional with language,
@@ -53,10 +53,17 @@ Feature checklist and original defaults: [docs/features.md](docs/features.md).
 | `Ctrl+D` | Duplicate the picked annotation |
 | `Enter` | Edit the picked text (double-click does the same) |
 | `L` | Show or hide the list of drawings |
+| `Home` / `PageUp` | Bring the picked annotation to the front / one step forward |
+| `PageDown` / `End` | Send the picked annotation one step backward / to the back |
 
 Pick an annotation with a click while the select tool is active (or `Ctrl` + click with any tool); drag the square
 handles that appear to reshape it. The list of drawings (toolbar button or `L`) picks a drawing by its row, changes
-its stacking order (buttons or drag a row) and duplicates or deletes it.
+its stacking order (buttons, hotkeys or drag a row) and duplicates or deletes it; a double-click on the row of a text
+edits it. The list stays open (or closed) for the next capture, as you left it.
+
+While an annotation is picked, the color button, the font button and the sliders of the settings flyout change the
+picked drawing as well as the pen (and the toolbar shows the values of the picked drawing); each change is one undo
+step.
 
 All of them can be changed in the options dialog.
 

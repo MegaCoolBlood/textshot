@@ -17,7 +17,7 @@ use std::time::Duration;
 use common::*;
 use textshot_core::geometry::PointI;
 use textshot_core::layers::LayerButton;
-use windows::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_LBUTTONUP, WM_RBUTTONUP};
+use windows::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_LBUTTONUP};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -176,17 +176,23 @@ fn every_way_to_start_a_capture_opens_a_topmost_overlay() {
 }
 
 #[test]
-fn the_overlay_is_closed_by_escape_right_click_and_wm_close() {
+fn the_overlay_is_closed_by_escape_and_wm_close_but_not_by_the_right_button() {
     let Some(desktop) = desktop() else { return };
     let app = Instance::start(&desktop, &test_config());
 
     app.post_command(ID_CAPTURE);
     app.cancel_overlay(app.wait_for_overlay(5 * SECOND));
 
+    // The right button used to cancel the capture and with it every drawing.
     app.post_command(ID_CAPTURE);
     let overlay = app.wait_for_overlay(5 * SECOND);
-    post(overlay, WM_RBUTTONUP, 0, 0);
-    assert!(app.overlay_is_gone(5 * SECOND), "right click: still open");
+    app.right_click(overlay);
+    assert!(
+        !app.overlay_is_gone(SECOND / 2),
+        "right click closed the overlay"
+    );
+    assert_eq!(app.overlay(), Some(overlay));
+    app.cancel_overlay(overlay);
 
     app.post_command(ID_CAPTURE);
     let overlay = app.wait_for_overlay(5 * SECOND);
@@ -513,6 +519,54 @@ fn a_picked_annotation_is_duplicated_and_the_copy_is_picked() {
 }
 
 #[test]
+fn the_stacking_order_is_changed_with_home_page_up_page_down_and_end() {
+    let Some(desktop) = desktop() else { return };
+    let app = Instance::start(&desktop, &test_config());
+    let (left, top, _, _) = virtual_screen();
+
+    app.post_command(ID_CAPTURE);
+    let overlay = app.wait_for_overlay(5 * SECOND);
+    app.drag_selection(overlay, (left + 100, top + 100), (left + 299, top + 249));
+    for x in [110, 160, 210] {
+        draw_block(
+            &app,
+            overlay,
+            (left + x, top + 150),
+            (left + x + 29, top + 169),
+        );
+    }
+
+    // Nothing is picked yet, so the keys do nothing; drawing 1 is at the back.
+    app.press_key(overlay, VK_HOME);
+    app.click(overlay, (left + 120, top + 160));
+    app.press_key(overlay, VK_END);
+    app.press_key(overlay, VK_PRIOR);
+    app.wait_for_log("reordered annotation 1 from 0 to 1");
+    assert_eq!(
+        app.log_count("reordered annotation"),
+        1,
+        "log:\n{}",
+        app.log()
+    );
+
+    // The messages are handled in order, so every line is the answer to its key.
+    app.press_key(overlay, VK_HOME);
+    app.wait_for_log("reordered annotation 1 from 1 to 2");
+    app.press_key(overlay, VK_NEXT);
+    app.wait_for_log("reordered annotation 1 from 2 to 1");
+    app.press_key(overlay, VK_END);
+    app.wait_for_log("reordered annotation 1 from 1 to 0");
+    assert_eq!(
+        app.log_count("reordered annotation"),
+        4,
+        "log:\n{}",
+        app.log()
+    );
+    app.press_key(overlay, VK_ESCAPE);
+    app.cancel_overlay(overlay);
+}
+
+#[test]
 fn a_handle_of_a_picked_block_reshapes_it() {
     let Some(desktop) = desktop() else { return };
     let app = Instance::start(&desktop, &test_config());
@@ -626,6 +680,61 @@ fn wait_for_log_count(app: &Instance, text: &str, count: usize) {
     );
 }
 
+/// Waits until the configuration file of `app` contains `text`. It is written after the overlay
+/// is gone, when the capture hands its settings back.
+fn wait_for_config(app: &Instance, text: &str) {
+    let found = wait_for(5 * SECOND, || {
+        let file = std::fs::read_to_string(app.dir.join("config.toml")).ok()?;
+        file.contains(text).then_some(())
+    });
+    assert!(
+        found.is_some(),
+        "no `{text}` in config.toml after 5 s:\n{}",
+        app.log()
+    );
+}
+
+#[test]
+fn the_list_of_drawings_comes_back_as_the_last_capture_left_it() {
+    let Some(desktop) = desktop() else { return };
+    let app = Instance::start(&desktop, &test_config());
+    let (left, top, _, _) = virtual_screen();
+    let capture = || {
+        app.post_command(ID_CAPTURE);
+        let overlay = app.wait_for_overlay(5 * SECOND);
+        app.drag_selection(overlay, (left + 100, top + 100), (left + 299, top + 249));
+        overlay
+    };
+
+    // It starts closed; open it and leave the capture.
+    let overlay = capture();
+    app.press_key(overlay, VK_L);
+    wait_for_log_count(&app, "list of drawings at ", 1);
+    app.cancel_overlay(overlay);
+    wait_for_config(&app, "layers_open = true");
+
+    // The next capture shows it without a key; close it again and leave.
+    let overlay = capture();
+    wait_for_log_count(&app, "list of drawings at ", 2);
+    app.press_key(overlay, VK_L);
+    app.wait_for_log("list of drawings hidden");
+    app.cancel_overlay(overlay);
+    wait_for_config(&app, "layers_open = false");
+
+    // Closed again: the key opens it, it does not close it.
+    let overlay = capture();
+    app.press_key(overlay, VK_L);
+    wait_for_log_count(&app, "list of drawings shown", 2);
+    wait_for_log_count(&app, "list of drawings at ", 3);
+    assert_eq!(
+        app.log_count("list of drawings hidden"),
+        1,
+        "log:\n{}",
+        app.log()
+    );
+    app.cancel_overlay(overlay);
+}
+
 #[test]
 fn the_list_of_drawings_picks_and_deletes_drawings() {
     let Some(desktop) = desktop() else { return };
@@ -728,6 +837,48 @@ fn the_list_of_drawings_reorders_and_duplicates_drawings() {
 }
 
 #[test]
+fn a_text_is_edited_with_a_double_click_on_its_row_in_the_list_of_drawings() {
+    let Some(desktop) = desktop() else { return };
+    let app = Instance::start(&desktop, &test_config());
+    let (left, top, _, _) = virtual_screen();
+
+    app.post_command(ID_CAPTURE);
+    let overlay = app.wait_for_overlay(5 * SECOND);
+    app.drag_selection(overlay, (left + 100, top + 100), (left + 299, top + 249));
+    draw_block(
+        &app,
+        overlay,
+        (left + 200, top + 150),
+        (left + 229, top + 169),
+    );
+    for _ in 0..TABS_TO_TEXT {
+        app.press_key(overlay, VK_TAB);
+    }
+    app.click(overlay, (left + 150, top + 180));
+    app.type_text(overlay, "Hi");
+    app.press_key(overlay, VK_ESCAPE);
+    app.press_key(overlay, VK_TAB);
+
+    // The text (drawing 2) is in front, the block (drawing 1) behind it.
+    app.press_key(overlay, VK_L);
+    let panel = app.panel(2, 0);
+
+    // A double-click on the block only picks it: there is no text to edit.
+    app.double_click(overlay, row_center(&panel, 1));
+    app.wait_for_log("picked annotation 1 in the list");
+
+    // On the row of the text it opens the text again; "!" is added at its end.
+    app.double_click(overlay, row_center(&panel, 0));
+    app.type_text(overlay, "!");
+    app.press_key(overlay, VK_ESCAPE);
+    app.wait_for_log("edited text of annotation 2");
+    assert_eq!(app.log_count("edited text"), 1, "log:\n{}", app.log());
+
+    app.press_key(overlay, VK_ESCAPE);
+    app.cancel_overlay(overlay);
+}
+
+#[test]
 fn a_long_list_of_drawings_scrolls_with_the_wheel_and_the_scrollbar() {
     let Some(desktop) = desktop() else { return };
     let app = Instance::start(&desktop, &test_config());
@@ -823,4 +974,133 @@ fn reordering_in_the_list_of_drawings_changes_the_exported_image() {
     let (red_pixels, mixed_behind) = export(true);
     assert_eq!(mixed_behind, 0, "the block should be sharp in front");
     assert!(red_pixels > 0, "the block is missing");
+}
+
+/// A slider of the settings flyout in screen coordinates: the middle and the right end of its
+/// track, at the height of the track.
+struct Track {
+    middle: (i32, i32),
+    right: (i32, i32),
+}
+
+/// Waits until the overlay has told where the slider named `slider` (as in the log) is.
+fn slider_track(app: &Instance, slider: &str) -> Track {
+    let t = app.wait_for_rect(&format!("settings slider {slider} at "));
+    Track {
+        middle: on_screen(t.center()),
+        right: on_screen(PointI::new(t.right - 1, t.center().y)),
+    }
+}
+
+/// Opens the settings flyout with a click on its toolbar button.
+fn open_flyout(app: &Instance, overlay: windows::Win32::Foundation::HWND) {
+    let button = app.wait_for_rect("settings button at ");
+    app.click(overlay, on_screen(button.center()));
+}
+
+#[test]
+fn the_sliders_change_the_picked_drawing_in_one_undo_step_per_drag() {
+    let Some(desktop) = desktop() else { return };
+    let app = Instance::start(&desktop, &test_config());
+    let (left, top, _, _) = virtual_screen();
+
+    app.post_command(ID_CAPTURE);
+    let overlay = app.wait_for_overlay(5 * SECOND);
+    app.drag_selection(overlay, (left + 100, top + 100), (left + 299, top + 249));
+    draw_block(
+        &app,
+        overlay,
+        (left + 150, top + 150),
+        (left + 179, top + 169),
+    );
+
+    // Nothing is picked: the slider only sets the pen.
+    open_flyout(&app, overlay);
+    let transparency = slider_track(&app, "Transparency");
+    app.drag(overlay, transparency.middle, transparency.right);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        app.log_count("restyled annotation"),
+        0,
+        "log:\n{}",
+        app.log()
+    );
+
+    // Esc closes the flyout, then the block is picked and the same drag restyles it.
+    app.press_key(overlay, VK_ESCAPE);
+    app.click(overlay, (left + 160, top + 160));
+    open_flyout(&app, overlay);
+    app.drag(overlay, transparency.middle, transparency.right);
+    app.wait_for_log("restyled annotation 1");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        app.log_count("restyled annotation"),
+        1,
+        "the drag is one step:\n{}",
+        app.log()
+    );
+
+    // A block has no pen width, so that slider changes nothing; the wheel on the transparency
+    // slider is a step of its own (the drag left the block at 100 %, so it turns down).
+    let pen_size = slider_track(&app, "PenSize");
+    app.wheel(overlay, pen_size.middle, 3);
+    app.wheel(overlay, transparency.middle, -3);
+    wait_for_log_count(&app, "restyled annotation 1", 2);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        app.log_count("restyled annotation"),
+        2,
+        "log:\n{}",
+        app.log()
+    );
+
+    // Closes the flyout, drops the pick and cancels the capture.
+    app.press_key(overlay, VK_ESCAPE);
+    app.press_key(overlay, VK_ESCAPE);
+    app.cancel_overlay(overlay);
+}
+
+#[test]
+#[ignore = "replaces the clipboard content"]
+fn a_restyled_drawing_is_exported_with_its_new_transparency() {
+    let Some(desktop) = desktop() else { return };
+    let mut cfg = test_config();
+    cfg.hotkeys.capture.screenshot_to_clipboard = "F2".parse().unwrap();
+    let app = Instance::start(&desktop, &cfg);
+
+    let (left, top, _, _) = virtual_screen();
+    let green = (12, 200, 99);
+    let red = (255, 0, 0);
+    let _swatch = Swatch::show((left + 100, top + 100, 300, 200), green);
+
+    // A red block on the green swatch; with `restyle` it is picked and made fully transparent
+    // before the export, so the image is all green.
+    let export = |restyle: bool| {
+        clear_clipboard();
+        app.post_command(ID_CAPTURE);
+        let overlay = app.wait_for_overlay(5 * SECOND);
+        app.drag_selection(overlay, (left + 150, top + 150), (left + 249, top + 229));
+        draw_block(
+            &app,
+            overlay,
+            (left + 172, top + 172),
+            (left + 206, top + 199),
+        );
+        if restyle {
+            app.click(overlay, (left + 190, top + 185));
+            open_flyout(&app, overlay);
+            let transparency = slider_track(&app, "Transparency");
+            app.drag(overlay, transparency.middle, transparency.right);
+            app.wait_for_log("restyled annotation 1");
+            app.press_key(overlay, VK_ESCAPE);
+        }
+        app.press_key(overlay, VK_F2);
+        let image = wait_for_clipboard_image(10 * SECOND)
+            .unwrap_or_else(|| panic!("no image on the clipboard:\n{}", app.log()));
+        assert!(app.overlay_is_gone(5 * SECOND));
+        image.rgb.iter().filter(|p| **p == red).count()
+    };
+
+    assert!(export(false) > 0, "the block is missing");
+    assert_eq!(export(true), 0, "the block is still visible");
 }

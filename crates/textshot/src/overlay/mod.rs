@@ -6,6 +6,7 @@ mod flyout;
 mod interact;
 mod layers;
 mod paint;
+mod restyle;
 mod selection;
 mod text;
 mod toolbar;
@@ -22,6 +23,7 @@ use textshot_core::color::Rgba;
 use textshot_core::config::{CaptureAction, CaptureHotkeys, Config, FontConfig, Pen};
 use textshot_core::geometry::{CursorKind, PointF, PointI, RectI};
 use textshot_core::hotkey::Modifiers;
+use textshot_core::layers::LayerButton;
 use textshot_core::pick::MoveDrag;
 use textshot_core::reshape::{self, ReshapeDrag};
 use windows::core::{w, BOOL, PCWSTR};
@@ -42,9 +44,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RegisterClassExW, SetCursor, SetForegroundWindow, ShowWindow, CS_DBLCLKS, HTCLIENT, IDC_ARROW,
     IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE,
     IDC_SIZEWE, SW_SHOW, WM_CHAR, WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::gfx::{Frame, Gfx, Surface};
@@ -70,10 +72,11 @@ pub enum Outcome {
     },
 }
 
-/// The pen and font as the user left them, to be remembered for the next capture.
+/// The pen, font and list state as the user left them, to be remembered for the next capture.
 pub struct ToolSettings {
     pub pen: Pen,
     pub font: FontConfig,
+    pub layers_open: bool,
 }
 
 pub type DoneFn = Box<dyn FnOnce(Outcome, ToolSettings)>;
@@ -111,6 +114,11 @@ struct Overlay {
     grab: Option<MoveDrag>,
     /// The point of the picked annotation being dragged to change its shape.
     reshape: Option<ReshapeDrag>,
+    /// The picked annotation as it was before the style changes that have not been recorded
+    /// yet (a slider is being dragged).
+    restyling: Option<Annotation>,
+    /// Where the settings button was last logged.
+    settings_logged: Option<RectI>,
     hover: Option<Button>,
     flyout_open: bool,
     /// The list of drawings.
@@ -264,9 +272,11 @@ fn build(
         selected: None,
         grab: None,
         reshape: None,
+        restyling: None,
+        settings_logged: None,
         hover: None,
         flyout_open: false,
-        layers: layers::State::default(),
+        layers: layers::State::new(cfg.general.layers_open),
         monitors: monitors(origin),
     })
 }
@@ -508,6 +518,7 @@ impl Overlay {
         };
 
         let layout = self.toolbar_layout();
+        self.log_settings_button(layout.as_ref());
         let flyout = layout.as_ref().and_then(|l| self.flyout_layout(l));
         let panel = self.layers_layout();
         let tooltip = layout
@@ -525,8 +536,8 @@ impl Overlay {
             layout,
             active: self.effective_tool(),
             hover: self.hover,
-            pen_color: self.pen.color,
-            font_color: self.font.color,
+            pen_color: self.shown_color(),
+            font_color: self.shown_font_color(),
             can_undo: self.doc.can_undo(),
             can_redo: self.doc.can_redo(),
             flyout_open: flyout.is_some(),
@@ -608,7 +619,10 @@ impl Overlay {
                 let delta = (wparam.0 >> 16) as u16 as i16;
                 self.on_wheel(i32::from(delta) / 120)
             }
-            WM_RBUTTONUP | WM_CLOSE => Step::end(End::Cancel),
+            // The right button does nothing: it used to cancel the capture, which threw the
+            // drawings away by accident.
+            WM_RBUTTONDOWN | WM_RBUTTONUP => Step::handled(0),
+            WM_CLOSE => Step::end(End::Cancel),
             WM_KEYDOWN | WM_SYSKEYDOWN => self.on_key(wparam.0 as u16),
             WM_KEYUP | WM_SYSKEYUP => {
                 if wparam.0 as u16 == VK_SHIFT.0 {
@@ -696,6 +710,15 @@ impl Overlay {
                 self.toggle_layers();
                 Step::handled(0)
             }
+            CaptureAction::BringToFront
+            | CaptureAction::BringForward
+            | CaptureAction::SendBackward
+            | CaptureAction::SendToBack => {
+                if let Some(button) = LayerButton::of(action) {
+                    self.layers_button(button);
+                }
+                Step::handled(0)
+            }
             _ if self.selection.rect().is_some() => Step::end(End::Action(action)),
             _ => Step::handled(0),
         }
@@ -728,24 +751,24 @@ fn with_overlay<R>(f: impl FnOnce(&mut Overlay) -> R) -> Option<R> {
 fn run_modal(hwnd: HWND, modal: Modal) {
     match modal {
         Modal::Color => {
-            let Some(current) = with_overlay(|o| o.pen.color) else {
+            let Some(current) = with_overlay(|o| o.shown_color()) else {
                 return;
             };
             let picked = dialogs::choose_color(hwnd, current);
             with_overlay(|o| {
                 if let Some(c) = picked {
-                    o.pen.color = c;
+                    o.apply_color(c);
                 }
             });
         }
         Modal::Font => {
-            let Some(current) = with_overlay(|o| o.font.clone()) else {
+            let Some(current) = with_overlay(|o| o.shown_font()) else {
                 return;
             };
             let picked = dialogs::choose_font(hwnd, &current);
             with_overlay(|o| {
                 if let Some(f) = picked {
-                    o.font = f;
+                    o.apply_font(f);
                 }
             });
         }
@@ -805,6 +828,7 @@ fn finish(end: End) {
     let settings = ToolSettings {
         pen: overlay.pen.clone(),
         font: overlay.font.clone(),
+        layers_open: overlay.layers.open,
     };
     let done = overlay.done.take();
     let hwnd = overlay.hwnd;

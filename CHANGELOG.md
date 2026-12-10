@@ -23,6 +23,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
   row per drawing, the frontmost on top; each row has the tool icon, its name (a text shows its beginning) and its
   color. It is for drawings that are hard to hit or that lie on top of each other:
   - Click a row to pick that drawing (it gets the frame and handles); the list scrolls to the picked drawing.
+    A double-click on the row of a text edits the text.
   - The buttons below the list bring it to the front, one step forward or backward, or to the back, duplicate it
     or delete it. A button is greyed out when it would do nothing.
   - Drag a row to another place in the list to change the stacking order; a line shows where it will land.
@@ -30,6 +31,23 @@ and the project uses [Semantic Versioning](https://semver.org/).
   - Every change is one undo step (`Ctrl+Z` / `Ctrl+Y`), including the stacking order.
 - A new in-capture hotkey for the list (`L`, configurable in the options dialog). The options dialog is a little
   taller again.
+- Own hotkeys for the stacking order of the picked drawing: `Home` brings it to the front, `PageUp` one step
+  forward, `PageDown` one step backward and `End` sends it to the back. They do nothing without a pick, work with
+  or without the list open, are one undo step each and can be changed in the options dialog (which grew taller
+  for the four new rows). The tooltips of the list's buttons show them.
+- The look of a picked drawing can be changed afterwards with the controls you already know: the pen color
+  button (color and transparency), the font button (a picked text: font, size, style and color) and the sliders
+  of the settings flyout (transparency, pen size, blur radius, pixelation block size). Only what applies to the
+  picked drawing changes (a block has no pen size, a line no font); the pen or font changes with it, so the next
+  drawing looks the same. While a drawing is picked, the toolbar shows its values instead of the pen's. A color or
+  font dialog result is one undo step, and so is one slider drag or one wheel notch. The tooltips of the three
+  controls say that they also change the picked drawing.
+- The list of drawings remembers whether it was open: it comes back in the next capture as the last one left it
+  (`layers_open` in the `[general]` section of `config.toml`; closed by default and for older files).
+
+### Changed
+- The right mouse button no longer cancels a capture; it did so anywhere in the overlay and threw the drawings
+  away by accident. `Esc` or the toolbar's cancel button cancels.
 
 ## [0.1.0] - Unreleased
 

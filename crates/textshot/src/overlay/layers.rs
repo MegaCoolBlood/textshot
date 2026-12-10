@@ -40,6 +40,16 @@ pub(super) struct State {
     logged: Option<(RectI, usize, usize)>,
 }
 
+impl State {
+    /// The state at the start of a capture; `open` is what the last capture left.
+    pub(super) fn new(open: bool) -> Self {
+        Self {
+            open,
+            ..Self::default()
+        }
+    }
+}
+
 impl Overlay {
     /// The list of drawings, unless it is hidden (closed, no selection, or the selection is
     /// being dragged).
@@ -167,6 +177,11 @@ impl Overlay {
         log::debug!("picked annotation {id} in the list");
     }
 
+    /// Forgets a row that was pressed (a double-click turns the press into something else).
+    pub(super) fn end_row_press(&mut self) {
+        self.layers.drag = None;
+    }
+
     /// The pointer moved with the button held down on the list.
     pub(super) fn layers_drag(&mut self, hit: PanelHit, p: PointI) {
         let Some(panel) = self.layers_layout() else {
@@ -244,8 +259,9 @@ impl Overlay {
         }
     }
 
-    /// Does what a button below the list says to the picked drawing.
-    fn layers_button(&mut self, button: LayerButton) {
+    /// Does what a button below the list says to the picked drawing; the stacking hotkeys do the
+    /// same.
+    pub(super) fn layers_button(&mut self, button: LayerButton) {
         let Some(id) = self.selected_annotation() else {
             return;
         };
@@ -309,7 +325,7 @@ impl Overlay {
         let (anchor, title, action) = match self.layers.hover? {
             PanelHit::Button(b) => {
                 let (_, rect) = panel.buttons.iter().find(|(x, _)| *x == b)?;
-                (*rect, b.title(), b.action())
+                (*rect, b.title(), Some(b.action()))
             }
             PanelHit::Close => (
                 panel.close,

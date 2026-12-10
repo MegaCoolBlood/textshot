@@ -190,6 +190,7 @@ impl Overlay {
 
     pub(super) fn undo(&mut self) {
         self.commit_text();
+        self.finish_restyle();
         if self.doc.undo() {
             self.stale = true;
         }
@@ -199,6 +200,7 @@ impl Overlay {
 
     pub(super) fn redo(&mut self) {
         self.commit_text();
+        self.finish_restyle();
         if self.doc.redo() {
             self.stale = true;
         }
@@ -363,14 +365,15 @@ impl Overlay {
     }
 
     pub(super) fn slider_value(&self, slider: Slider) -> i32 {
-        match slider {
+        self.picked_value(slider).unwrap_or(match slider {
             Slider::Transparency => i32::from(self.pen.color.transparency_percent()),
             Slider::Blur => self.pen.blur_radius.round() as i32,
             Slider::PenSize => self.pen.width.round() as i32,
             Slider::Pixelate => self.pen.pixelate_block.round() as i32,
-        }
+        })
     }
 
+    /// Moves a slider: the pen follows, and so does the picked drawing where it applies.
     pub(super) fn set_slider(&mut self, slider: Slider, value: i32) {
         let (min, max) = slider.range();
         let v = value.clamp(min, max);
@@ -385,6 +388,7 @@ impl Overlay {
             Slider::PenSize => self.pen.width = v as f32,
             Slider::Pixelate => self.pen.pixelate_block = v as f32,
         }
+        self.restyle_picked(&Self::slider_change(slider, v));
         self.invalidate();
     }
 
@@ -462,12 +466,15 @@ impl Overlay {
         Step::handled(0)
     }
 
-    /// A double-click acts like two presses; on a text it also starts editing it.
+    /// A double-click acts like two presses; on a text, or on the row of a text in the list of
+    /// drawings, it also starts editing the text.
     pub(super) fn on_double_click(&mut self, p: PointI) -> Step {
         let step = self.on_button_down(p);
-        if self.press == Press::Move {
+        let on_row = matches!(self.press, Press::Layer(PanelHit::Row(_)));
+        if self.press == Press::Move || on_row {
             if let Some(id) = self.selected_annotation().filter(|id| self.is_text(*id)) {
                 self.grab = None;
+                self.end_row_press();
                 self.press = Press::None;
                 // SAFETY: releasing the capture taken on button down.
                 unsafe {
@@ -554,7 +561,8 @@ impl Overlay {
                 }
             }
             Press::Layer(hit) => self.layers_release(hit, p),
-            Press::Slider(_) | Press::Dead | Press::None => {}
+            Press::Slider(_) => self.finish_restyle(),
+            Press::Dead | Press::None => {}
         }
         self.invalidate();
         step
@@ -576,7 +584,10 @@ impl Overlay {
                 self.hover = None;
                 return Step::modal(Modal::Font);
             }
-            Button::Settings => self.flyout_open = !self.flyout_open,
+            Button::Settings => {
+                self.flyout_open = !self.flyout_open;
+                self.log_flyout();
+            }
             Button::Layers => self.toggle_layers(),
             Button::Undo => self.undo(),
             Button::Redo => self.redo(),
@@ -598,6 +609,7 @@ impl Overlay {
         if let Some(slider) = flyout.and_then(|f| f.slider_at(self.cursor)) {
             let step = if key_down(VK_SHIFT.0) { 5 } else { 1 };
             self.set_slider(slider, self.slider_value(slider) + notches * step);
+            self.finish_restyle();
         } else {
             self.layers_wheel(notches);
         }

@@ -1,5 +1,6 @@
 //! Application settings (TOML) and import of the legacy AutoIt `settings.ini`.
 
+use crate::annotation::FontSpec;
 use crate::color::Rgba;
 use crate::hotkey::{self, Hotkey, Modifiers};
 use crate::naming::ImageFormat;
@@ -41,6 +42,8 @@ pub struct General {
     pub dim_alpha: u8,
     pub last_save_folder: String,
     pub last_extension: String,
+    /// The list of drawings was open when the last capture ended; it opens again with the next one.
+    pub layers_open: bool,
 }
 
 impl Default for General {
@@ -51,6 +54,7 @@ impl Default for General {
             dim_alpha: 100,
             last_save_folder: String::new(),
             last_extension: ".jpg".into(),
+            layers_open: false,
         }
     }
 }
@@ -104,6 +108,34 @@ impl Default for FontConfig {
             underline: false,
             strikeout: false,
             color: Rgba::RED,
+        }
+    }
+}
+
+impl FontConfig {
+    /// The configuration for a font that is already drawn, with the text color `color`.
+    pub fn from_spec(spec: &FontSpec, color: Rgba) -> Self {
+        Self {
+            name: spec.family.clone(),
+            size: spec.size,
+            weight: spec.weight,
+            italic: spec.italic,
+            underline: spec.underline,
+            strikeout: spec.strikeout,
+            color,
+        }
+    }
+}
+
+impl From<&FontConfig> for FontSpec {
+    fn from(font: &FontConfig) -> Self {
+        Self {
+            family: font.name.clone(),
+            size: font.size,
+            weight: font.weight,
+            italic: font.italic,
+            underline: font.underline,
+            strikeout: font.strikeout,
         }
     }
 }
@@ -210,10 +242,14 @@ pub enum CaptureAction {
     DuplicateAnnotation,
     EditText,
     ToggleLayers,
+    BringToFront,
+    BringForward,
+    SendBackward,
+    SendToBack,
 }
 
 impl CaptureAction {
-    pub const ALL: [CaptureAction; 19] = [
+    pub const ALL: [CaptureAction; 23] = [
         CaptureAction::Cancel,
         CaptureAction::ChangeTool,
         CaptureAction::Undo,
@@ -233,6 +269,10 @@ impl CaptureAction {
         CaptureAction::DuplicateAnnotation,
         CaptureAction::EditText,
         CaptureAction::ToggleLayers,
+        CaptureAction::BringToFront,
+        CaptureAction::BringForward,
+        CaptureAction::SendBackward,
+        CaptureAction::SendToBack,
     ];
 
     pub fn label(self) -> &'static str {
@@ -256,6 +296,10 @@ impl CaptureAction {
             CaptureAction::DuplicateAnnotation => "Duplicate selected drawing",
             CaptureAction::EditText => "Edit selected text",
             CaptureAction::ToggleLayers => "Show or hide the list of drawings",
+            CaptureAction::BringToFront => "Bring selected drawing to front",
+            CaptureAction::BringForward => "Bring selected drawing forward",
+            CaptureAction::SendBackward => "Send selected drawing backward",
+            CaptureAction::SendToBack => "Send selected drawing to back",
         }
     }
 }
@@ -282,6 +326,10 @@ pub struct CaptureHotkeys {
     pub duplicate_annotation: Hotkey,
     pub edit_text: Hotkey,
     pub toggle_layers: Hotkey,
+    pub bring_to_front: Hotkey,
+    pub bring_forward: Hotkey,
+    pub send_backward: Hotkey,
+    pub send_to_back: Hotkey,
 }
 
 impl Default for CaptureHotkeys {
@@ -306,6 +354,10 @@ impl Default for CaptureHotkeys {
             duplicate_annotation: Hotkey::ctrl(b'D'.into()),
             edit_text: Hotkey::plain(hotkey::VK_RETURN),
             toggle_layers: Hotkey::plain(b'L'.into()),
+            bring_to_front: Hotkey::plain(hotkey::VK_HOME),
+            bring_forward: Hotkey::plain(hotkey::VK_PRIOR),
+            send_backward: Hotkey::plain(hotkey::VK_NEXT),
+            send_to_back: Hotkey::plain(hotkey::VK_END),
         }
     }
 }
@@ -332,6 +384,10 @@ impl CaptureHotkeys {
             CaptureAction::DuplicateAnnotation => self.duplicate_annotation,
             CaptureAction::EditText => self.edit_text,
             CaptureAction::ToggleLayers => self.toggle_layers,
+            CaptureAction::BringToFront => self.bring_to_front,
+            CaptureAction::BringForward => self.bring_forward,
+            CaptureAction::SendBackward => self.send_backward,
+            CaptureAction::SendToBack => self.send_to_back,
         }
     }
 
@@ -356,6 +412,10 @@ impl CaptureHotkeys {
             CaptureAction::DuplicateAnnotation => self.duplicate_annotation = hk,
             CaptureAction::EditText => self.edit_text = hk,
             CaptureAction::ToggleLayers => self.toggle_layers = hk,
+            CaptureAction::BringToFront => self.bring_to_front = hk,
+            CaptureAction::BringForward => self.bring_forward = hk,
+            CaptureAction::SendBackward => self.send_backward = hk,
+            CaptureAction::SendToBack => self.send_to_back = hk,
         }
     }
 
@@ -683,6 +743,22 @@ mod tests {
     }
 
     #[test]
+    fn the_list_of_drawings_is_closed_by_default_and_remembered_in_the_file() {
+        assert!(!Config::default().general.layers_open);
+        let old = Config::from_toml("[general]\nprewarm = false\n").unwrap();
+        assert!(
+            !old.general.layers_open,
+            "files from older versions stay valid"
+        );
+
+        let mut c = Config::default();
+        c.general.layers_open = true;
+        let text = c.to_toml().unwrap();
+        assert!(text.contains("layers_open = true"));
+        assert!(Config::from_toml(&text).unwrap().general.layers_open);
+    }
+
+    #[test]
     fn broken_toml_falls_back_to_defaults_with_error() {
         let (c, err) = Config::from_toml_or_default("pen = [");
         assert_eq!(c, Config::default());
@@ -811,6 +887,48 @@ mod tests {
             Some(CaptureAction::ToggleLayers)
         );
         assert_eq!(k.action_for(0x4C, Modifiers::CTRL), None);
+    }
+
+    #[test]
+    fn the_stacking_order_is_changed_with_home_page_up_page_down_and_end_by_default() {
+        let k = CaptureHotkeys::default();
+        for (vk, action) in [
+            (hotkey::VK_HOME, CaptureAction::BringToFront),
+            (hotkey::VK_PRIOR, CaptureAction::BringForward),
+            (hotkey::VK_NEXT, CaptureAction::SendBackward),
+            (hotkey::VK_END, CaptureAction::SendToBack),
+        ] {
+            assert_eq!(k.action_for(vk, Modifiers::NONE), Some(action));
+            assert_eq!(k.get(action), Hotkey::plain(vk));
+            assert_eq!(k.action_for(vk, Modifiers::CTRL), None);
+        }
+        let mut k = k;
+        k.set(CaptureAction::SendToBack, Hotkey::ctrl(0x42));
+        assert_eq!(
+            k.action_for(0x42, Modifiers::CTRL),
+            Some(CaptureAction::SendToBack)
+        );
+        assert_eq!(k.action_for(hotkey::VK_END, Modifiers::NONE), None);
+    }
+
+    #[test]
+    fn a_font_spec_and_a_font_config_convert_into_each_other() {
+        let config = FontConfig {
+            name: "Consolas".into(),
+            size: 31.0,
+            weight: 700,
+            italic: true,
+            underline: true,
+            strikeout: true,
+            color: Rgba::new(1, 2, 3, 4),
+        };
+        let spec = FontSpec::from(&config);
+        assert_eq!(
+            (spec.family.as_str(), spec.size, spec.weight),
+            ("Consolas", 31.0, 700)
+        );
+        assert!(spec.italic && spec.underline && spec.strikeout);
+        assert_eq!(FontConfig::from_spec(&spec, config.color), config);
     }
 
     #[test]

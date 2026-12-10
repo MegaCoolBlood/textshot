@@ -14,7 +14,7 @@ use std::sync::{Mutex, MutexGuard, Once, OnceLock};
 use std::time::{Duration, Instant};
 
 use textshot_core::config::Config;
-use textshot_core::geometry::PointI;
+use textshot_core::geometry::{PointI, RectI};
 use textshot_core::layers::{LayerButton, PanelLayout};
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -38,8 +38,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostMessageW, PostQuitMessage, RegisterClassExW, ShowWindow, TranslateMessage, GWL_EXSTYLE,
     MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOWNA,
     WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 /// Message ids of the application (mirrors `app.rs` and `win/tray.rs`).
@@ -60,6 +60,10 @@ pub const VK_DELETE: usize = 0x2E;
 pub const VK_F2: usize = 0x71;
 pub const VK_F3: usize = 0x72;
 pub const VK_L: usize = 0x4C;
+pub const VK_PRIOR: usize = 0x21;
+pub const VK_NEXT: usize = 0x22;
+pub const VK_END: usize = 0x23;
+pub const VK_HOME: usize = 0x24;
 /// Number of tools Tab cycles through (`Tool::ALL`).
 pub const TOOL_COUNT: usize = 9;
 /// Presses of Tab from the Select tool to the Block tool.
@@ -251,7 +255,7 @@ fn parse_panel(line: &str) -> Option<(PanelLayout, usize, usize)> {
     let scale: f32 = words.nth(1)?.parse().ok()?;
     let total: usize = words.nth(1)?.parse().ok()?;
     let first: usize = words.nth(3)?.parse().ok()?;
-    let rect = textshot_core::geometry::RectI::new(left, top, right, bottom);
+    let rect = RectI::new(left, top, right, bottom);
     Some((PanelLayout::at(rect, scale, total, first), total, first))
 }
 
@@ -418,6 +422,25 @@ impl Instance {
         }
     }
 
+    /// Waits for a line of the log with `prefix` followed by `left,top,right,bottom` and returns
+    /// that rectangle (overlay coordinates) from the newest such line.
+    pub fn wait_for_rect(&self, prefix: &str) -> RectI {
+        let find = || {
+            let log = self.log();
+            let line = log.lines().rev().find(|l| l.contains(prefix))?;
+            let rest = line.split(prefix).nth(1)?.split_whitespace().next()?;
+            let mut edges = rest.split(',').map(|v| v.parse::<i32>().ok());
+            Some(RectI::new(
+                edges.next()??,
+                edges.next()??,
+                edges.next()??,
+                edges.next()??,
+            ))
+        };
+        wait_for(Duration::from_secs(5), find)
+            .unwrap_or_else(|| panic!("no `{prefix}` in the log:\n{}", self.log()))
+    }
+
     /// A double-click at `at`, as Windows delivers it: down, up, double-click, up.
     pub fn double_click(&self, overlay: HWND, at: (i32, i32)) {
         let lparam = client_point(at);
@@ -434,7 +457,9 @@ impl Instance {
         }
     }
 
+    /// Presses and releases the right mouse button (the overlay ignores it).
     pub fn right_click(&self, overlay: HWND) {
+        post(overlay, WM_RBUTTONDOWN, 0, 0);
         post(overlay, WM_RBUTTONUP, 0, 0);
     }
 

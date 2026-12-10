@@ -114,12 +114,20 @@ impl LayerButton {
     }
 
     /// The capture action with the same effect; its hotkey is shown in the tooltip.
-    pub fn action(self) -> Option<CaptureAction> {
+    pub fn action(self) -> CaptureAction {
         match self {
-            LayerButton::Duplicate => Some(CaptureAction::DuplicateAnnotation),
-            LayerButton::Delete => Some(CaptureAction::DeleteAnnotation),
-            _ => None,
+            LayerButton::ToFront => CaptureAction::BringToFront,
+            LayerButton::Raise => CaptureAction::BringForward,
+            LayerButton::Lower => CaptureAction::SendBackward,
+            LayerButton::ToBack => CaptureAction::SendToBack,
+            LayerButton::Duplicate => CaptureAction::DuplicateAnnotation,
+            LayerButton::Delete => CaptureAction::DeleteAnnotation,
         }
+    }
+
+    /// The button that does what `action` says, if there is one.
+    pub fn of(action: CaptureAction) -> Option<LayerButton> {
+        LayerButton::ALL.into_iter().find(|b| b.action() == action)
     }
 
     /// Whether the button does anything for a drawing at the z position `z` of `total`.
@@ -541,9 +549,21 @@ mod tests {
         assert!(!ToFront.enabled(Some(2), 3) && !Raise.enabled(Some(2), 3));
         assert!(Lower.enabled(Some(2), 3) && ToBack.enabled(Some(1), 3));
         assert!(!Lower.enabled(Some(0), 3) && !ToBack.enabled(Some(0), 3));
-        assert_eq!(Duplicate.action(), Some(CaptureAction::DuplicateAnnotation));
-        assert_eq!(Delete.action(), Some(CaptureAction::DeleteAnnotation));
-        assert_eq!(Raise.action(), None);
+        assert_eq!(Duplicate.action(), CaptureAction::DuplicateAnnotation);
+        assert_eq!(Delete.action(), CaptureAction::DeleteAnnotation);
+        assert_eq!(Raise.action(), CaptureAction::BringForward);
+    }
+
+    #[test]
+    fn every_button_has_its_own_action_and_back() {
+        for b in LayerButton::ALL {
+            assert_eq!(LayerButton::of(b.action()), Some(b));
+        }
+        assert_eq!(LayerButton::of(CaptureAction::Undo), None);
+        assert_eq!(
+            LayerButton::of(CaptureAction::SendToBack),
+            Some(LayerButton::ToBack)
+        );
     }
 
     #[test]

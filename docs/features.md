@@ -26,7 +26,7 @@ implemented **and** verified in the Rust rewrite. "Improvement" items go beyond 
 - [x] Drag to select; `Esc` cancels (also before the first click)
 - [x] Move the selection by dragging inside, resize by 8 handles with matching cursors
 - [x] Nudge the selection with the arrow keys (1 px)
-- [x] Improvement: `Shift` + arrow keys nudge by 10 px; right click cancels
+- [x] Improvement: `Shift` + arrow keys nudge by 10 px; the right mouse button is ignored in the overlay (it cancelled the capture and lost the drawings by accident; `Esc` cancels)
 - [x] Toolbar placed next to the selection and kept inside the monitor under the cursor
 
 ## Annotation tools
@@ -47,8 +47,11 @@ implemented **and** verified in the Rust rewrite. "Improvement" items go beyond 
 - [x] Improvement: reshape a picked annotation by dragging its square handles: the start/end point of a line or arrow (crosshair cursor, so it differs from moving the selection or the whole drawing; `Shift` = horizontal/vertical), the corners and sides of a rectangle, block, blur, pixelate and free-hand drawing; one undo step per drag (verified end to end, pixel exact on the clipboard)
 - [x] Improvement: delete (`Delete`) and duplicate (`Ctrl+D`) a picked annotation; both undoable and configurable in the options dialog
 - [x] Improvement: edit a text afterwards (double-click, `Enter` or a click with the text tool); an emptied text is deleted
-- [x] Improvement: a list of drawings (toolbar button or `L`) with one row per drawing, frontmost first: click a row to pick it, buttons to bring it to the front / forward / backward / to the back, duplicate and delete it, drag a row to reorder, wheel and scrollbar for long lists, hover outlines the drawing; every change is one undo step (verified end to end with posted messages, and pixel exact on the clipboard for the stacking order)
-- [ ] Not implemented yet: change the color, width or font of an existing annotation, resize a text
+- [x] Improvement: a list of drawings (toolbar button or `L`) with one row per drawing, frontmost first: click a row to pick it, double-click the row of a text to edit it, buttons to bring it to the front / forward / backward / to the back, duplicate and delete it, drag a row to reorder, wheel and scrollbar for long lists, hover outlines the drawing; every change is one undo step (verified end to end with posted messages, and pixel exact on the clipboard for the stacking order)
+- [x] Improvement: own hotkeys for the stacking order of the picked drawing: `Home` (to front), `PageUp` (forward), `PageDown` (backward), `End` (to back); configurable in the options dialog (verified end to end with posted key messages)
+- [x] Improvement: change the color, transparency, pen size, blur radius, pixelation block size or font of a picked annotation with the pen color button, the font button and the flyout sliders (only what applies to the shape; the pen follows, the toolbar shows the picked values); one undo step per dialog result, slider drag or wheel notch (verified end to end with posted mouse messages, pixel exact on the clipboard for the transparency)
+- [x] Improvement: the list of drawings remembers whether it was open and comes back that way in the next capture (`general.layers_open` in `config.toml`; verified end to end across three captures)
+- [ ] Not implemented yet: resize a text
 
 ## Output actions
 - [x] Copy image to clipboard (`Ctrl+C`) (verified end to end: a selection on a test window of a known color arrives on the clipboard pixel by pixel, and so does the full-screen hotkey; see the ignored e2e tests)
