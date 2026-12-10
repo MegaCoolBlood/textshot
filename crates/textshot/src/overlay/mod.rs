@@ -6,6 +6,7 @@ mod flyout;
 mod interact;
 mod layers;
 mod paint;
+mod restyle;
 mod selection;
 mod text;
 mod toolbar;
@@ -112,6 +113,11 @@ struct Overlay {
     grab: Option<MoveDrag>,
     /// The point of the picked annotation being dragged to change its shape.
     reshape: Option<ReshapeDrag>,
+    /// The picked annotation as it was before the style changes that have not been recorded
+    /// yet (a slider is being dragged).
+    restyling: Option<Annotation>,
+    /// Where the settings button was last logged.
+    settings_logged: Option<RectI>,
     hover: Option<Button>,
     flyout_open: bool,
     /// The list of drawings.
@@ -265,6 +271,8 @@ fn build(
         selected: None,
         grab: None,
         reshape: None,
+        restyling: None,
+        settings_logged: None,
         hover: None,
         flyout_open: false,
         layers: layers::State::default(),
@@ -509,6 +517,7 @@ impl Overlay {
         };
 
         let layout = self.toolbar_layout();
+        self.log_settings_button(layout.as_ref());
         let flyout = layout.as_ref().and_then(|l| self.flyout_layout(l));
         let panel = self.layers_layout();
         let tooltip = layout
@@ -526,8 +535,8 @@ impl Overlay {
             layout,
             active: self.effective_tool(),
             hover: self.hover,
-            pen_color: self.pen.color,
-            font_color: self.font.color,
+            pen_color: self.shown_color(),
+            font_color: self.shown_font_color(),
             can_undo: self.doc.can_undo(),
             can_redo: self.doc.can_redo(),
             flyout_open: flyout.is_some(),
@@ -741,24 +750,24 @@ fn with_overlay<R>(f: impl FnOnce(&mut Overlay) -> R) -> Option<R> {
 fn run_modal(hwnd: HWND, modal: Modal) {
     match modal {
         Modal::Color => {
-            let Some(current) = with_overlay(|o| o.pen.color) else {
+            let Some(current) = with_overlay(|o| o.shown_color()) else {
                 return;
             };
             let picked = dialogs::choose_color(hwnd, current);
             with_overlay(|o| {
                 if let Some(c) = picked {
-                    o.pen.color = c;
+                    o.apply_color(c);
                 }
             });
         }
         Modal::Font => {
-            let Some(current) = with_overlay(|o| o.font.clone()) else {
+            let Some(current) = with_overlay(|o| o.shown_font()) else {
                 return;
             };
             let picked = dialogs::choose_font(hwnd, &current);
             with_overlay(|o| {
                 if let Some(f) = picked {
-                    o.font = f;
+                    o.apply_font(f);
                 }
             });
         }

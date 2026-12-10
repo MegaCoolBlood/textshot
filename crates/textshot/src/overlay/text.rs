@@ -33,14 +33,7 @@ pub struct Session {
 
 impl Overlay {
     pub(super) fn font_spec(&self) -> FontSpec {
-        FontSpec {
-            family: self.font.name.clone(),
-            size: self.font.size,
-            weight: self.font.weight,
-            italic: self.font.italic,
-            underline: self.font.underline,
-            strikeout: self.font.strikeout,
-        }
+        FontSpec::from(&self.font)
     }
 
     /// Font and color of the text being typed: those of the annotation being edited, or the
@@ -157,7 +150,7 @@ impl Overlay {
     }
 
     /// The size `text` takes in `font`, which is what the user has to aim at to move it.
-    fn text_extent(&self, text: &str, font: &FontSpec) -> (f32, f32) {
+    pub(super) fn text_extent(&self, text: &str, font: &FontSpec) -> (f32, f32) {
         match text_layout(&self.gfx, text, font).and_then(|layout| text_size(&layout)) {
             Ok(size) => size,
             Err(e) => {

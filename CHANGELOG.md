@@ -35,6 +35,13 @@ and the project uses [Semantic Versioning](https://semver.org/).
   forward, `PageDown` one step backward and `End` sends it to the back. They do nothing without a pick, work with
   or without the list open, are one undo step each and can be changed in the options dialog (which grew taller
   for the four new rows). The tooltips of the list's buttons show them.
+- The look of a picked drawing can be changed afterwards with the controls you already know: the pen color
+  button (color and transparency), the font button (a picked text: font, size, style and color) and the sliders
+  of the settings flyout (transparency, pen size, blur radius, pixelation block size). Only what applies to the
+  picked drawing changes (a block has no pen size, a line no font); the pen or font changes with it, so the next
+  drawing looks the same. While a drawing is picked, the toolbar shows its values instead of the pen's. A color or
+  font dialog result is one undo step, and so is one slider drag or one wheel notch. The tooltips of the three
+  controls say that they also change the picked drawing.
 
 ### Changed
 - The right mouse button no longer cancels a capture; it did so anywhere in the overlay and threw the drawings

@@ -14,7 +14,7 @@ use std::sync::{Mutex, MutexGuard, Once, OnceLock};
 use std::time::{Duration, Instant};
 
 use textshot_core::config::Config;
-use textshot_core::geometry::PointI;
+use textshot_core::geometry::{PointI, RectI};
 use textshot_core::layers::{LayerButton, PanelLayout};
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -255,7 +255,7 @@ fn parse_panel(line: &str) -> Option<(PanelLayout, usize, usize)> {
     let scale: f32 = words.nth(1)?.parse().ok()?;
     let total: usize = words.nth(1)?.parse().ok()?;
     let first: usize = words.nth(3)?.parse().ok()?;
-    let rect = textshot_core::geometry::RectI::new(left, top, right, bottom);
+    let rect = RectI::new(left, top, right, bottom);
     Some((PanelLayout::at(rect, scale, total, first), total, first))
 }
 
@@ -420,6 +420,25 @@ impl Instance {
                 self.log()
             ),
         }
+    }
+
+    /// Waits for a line of the log with `prefix` followed by `left,top,right,bottom` and returns
+    /// that rectangle (overlay coordinates) from the newest such line.
+    pub fn wait_for_rect(&self, prefix: &str) -> RectI {
+        let find = || {
+            let log = self.log();
+            let line = log.lines().rev().find(|l| l.contains(prefix))?;
+            let rest = line.split(prefix).nth(1)?.split_whitespace().next()?;
+            let mut edges = rest.split(',').map(|v| v.parse::<i32>().ok());
+            Some(RectI::new(
+                edges.next()??,
+                edges.next()??,
+                edges.next()??,
+                edges.next()??,
+            ))
+        };
+        wait_for(Duration::from_secs(5), find)
+            .unwrap_or_else(|| panic!("no `{prefix}` in the log:\n{}", self.log()))
     }
 
     /// A double-click at `at`, as Windows delivers it: down, up, double-click, up.
