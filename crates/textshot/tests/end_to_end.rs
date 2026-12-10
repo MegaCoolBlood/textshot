@@ -680,6 +680,61 @@ fn wait_for_log_count(app: &Instance, text: &str, count: usize) {
     );
 }
 
+/// Waits until the configuration file of `app` contains `text`. It is written after the overlay
+/// is gone, when the capture hands its settings back.
+fn wait_for_config(app: &Instance, text: &str) {
+    let found = wait_for(5 * SECOND, || {
+        let file = std::fs::read_to_string(app.dir.join("config.toml")).ok()?;
+        file.contains(text).then_some(())
+    });
+    assert!(
+        found.is_some(),
+        "no `{text}` in config.toml after 5 s:\n{}",
+        app.log()
+    );
+}
+
+#[test]
+fn the_list_of_drawings_comes_back_as_the_last_capture_left_it() {
+    let Some(desktop) = desktop() else { return };
+    let app = Instance::start(&desktop, &test_config());
+    let (left, top, _, _) = virtual_screen();
+    let capture = || {
+        app.post_command(ID_CAPTURE);
+        let overlay = app.wait_for_overlay(5 * SECOND);
+        app.drag_selection(overlay, (left + 100, top + 100), (left + 299, top + 249));
+        overlay
+    };
+
+    // It starts closed; open it and leave the capture.
+    let overlay = capture();
+    app.press_key(overlay, VK_L);
+    wait_for_log_count(&app, "list of drawings at ", 1);
+    app.cancel_overlay(overlay);
+    wait_for_config(&app, "layers_open = true");
+
+    // The next capture shows it without a key; close it again and leave.
+    let overlay = capture();
+    wait_for_log_count(&app, "list of drawings at ", 2);
+    app.press_key(overlay, VK_L);
+    app.wait_for_log("list of drawings hidden");
+    app.cancel_overlay(overlay);
+    wait_for_config(&app, "layers_open = false");
+
+    // Closed again: the key opens it, it does not close it.
+    let overlay = capture();
+    app.press_key(overlay, VK_L);
+    wait_for_log_count(&app, "list of drawings shown", 2);
+    wait_for_log_count(&app, "list of drawings at ", 3);
+    assert_eq!(
+        app.log_count("list of drawings hidden"),
+        1,
+        "log:\n{}",
+        app.log()
+    );
+    app.cancel_overlay(overlay);
+}
+
 #[test]
 fn the_list_of_drawings_picks_and_deletes_drawings() {
     let Some(desktop) = desktop() else { return };

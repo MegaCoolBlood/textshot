@@ -59,7 +59,7 @@ Feature checklist and original defaults: [docs/features.md](docs/features.md).
 Pick an annotation with a click while the select tool is active (or `Ctrl` + click with any tool); drag the square
 handles that appear to reshape it. The list of drawings (toolbar button or `L`) picks a drawing by its row, changes
 its stacking order (buttons, hotkeys or drag a row) and duplicates or deletes it; a double-click on the row of a text
-edits it.
+edits it. The list stays open (or closed) for the next capture, as you left it.
 
 While an annotation is picked, the color button, the font button and the sliders of the settings flyout change the
 picked drawing as well as the pen (and the toolbar shows the values of the picked drawing); each change is one undo

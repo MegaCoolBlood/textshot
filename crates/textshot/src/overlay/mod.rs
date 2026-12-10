@@ -72,10 +72,11 @@ pub enum Outcome {
     },
 }
 
-/// The pen and font as the user left them, to be remembered for the next capture.
+/// The pen, font and list state as the user left them, to be remembered for the next capture.
 pub struct ToolSettings {
     pub pen: Pen,
     pub font: FontConfig,
+    pub layers_open: bool,
 }
 
 pub type DoneFn = Box<dyn FnOnce(Outcome, ToolSettings)>;
@@ -275,7 +276,7 @@ fn build(
         settings_logged: None,
         hover: None,
         flyout_open: false,
-        layers: layers::State::default(),
+        layers: layers::State::new(cfg.general.layers_open),
         monitors: monitors(origin),
     })
 }
@@ -827,6 +828,7 @@ fn finish(end: End) {
     let settings = ToolSettings {
         pen: overlay.pen.clone(),
         font: overlay.font.clone(),
+        layers_open: overlay.layers.open,
     };
     let done = overlay.done.take();
     let hwnd = overlay.hwnd;

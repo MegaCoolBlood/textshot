@@ -42,6 +42,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
   drawing looks the same. While a drawing is picked, the toolbar shows its values instead of the pen's. A color or
   font dialog result is one undo step, and so is one slider drag or one wheel notch. The tooltips of the three
   controls say that they also change the picked drawing.
+- The list of drawings remembers whether it was open: it comes back in the next capture as the last one left it
+  (`layers_open` in the `[general]` section of `config.toml`; closed by default and for older files).
 
 ### Changed
 - The right mouse button no longer cancels a capture; it did so anywhere in the overlay and threw the drawings
