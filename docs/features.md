@@ -44,7 +44,7 @@ implemented **and** verified in the Rust rewrite. "Improvement" items go beyond 
 - [x] Improvement: redo (`Ctrl+Y`)
 - [x] Improvement: pixelate (mosaic) tool for safe redaction
 - [x] Improvement: move drawn annotations afterwards: click/drag with the select tool (`Ctrl` + drag with any tool) or pick one and use the arrow keys (`Shift` = 10 px); the pick is framed, `Esc` drops it, moves stay inside the selection and are undoable (verified end to end with posted mouse and key messages, pixel exact on the clipboard)
-- [x] Improvement: reshape a picked annotation by dragging its square handles: the start/end point of a line or arrow (`Shift` = horizontal/vertical), the corners and sides of a rectangle, block, blur, pixelate and free-hand drawing; one undo step per drag (verified end to end, pixel exact on the clipboard)
+- [x] Improvement: reshape a picked annotation by dragging its square handles: the start/end point of a line or arrow (crosshair cursor, so it differs from moving the selection or the whole drawing; `Shift` = horizontal/vertical), the corners and sides of a rectangle, block, blur, pixelate and free-hand drawing; one undo step per drag (verified end to end, pixel exact on the clipboard)
 - [x] Improvement: delete (`Delete`) and duplicate (`Ctrl+D`) a picked annotation; both undoable and configurable in the options dialog
 - [x] Improvement: edit a text afterwards (double-click, `Enter` or a click with the text tool); an emptied text is deleted
 - [ ] Not implemented yet: change the color, width or font of an existing annotation, resize a text
