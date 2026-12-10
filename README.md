@@ -16,7 +16,8 @@ and then copy the image, save it, open it, or extract the text from it – all w
 - **Selection**: move, resize by 8 handles, nudge with the arrow keys, live `W x H` label
 - **Annotation**: rectangle, filled block, blur, line, arrow, free-hand, text; color with alpha, pen size, font; undo/redo;
   drawn elements can be edited afterwards: move (drag or arrow keys), reshape by handles (e.g. an arrow's start or
-  end point), delete, duplicate and change a text
+  end point), delete, duplicate and change a text; a list of all drawings (`L`) picks, deletes, duplicates and
+  reorders them (to front / back, step by step or by drag and drop)
 - **Outputs**: copy image, save (png/jpg/bmp/gif/tif), open in default viewer, copy text (OCR), Google search of the
   recognized text, Google Lens
 - **OCR**: Windows built-in OCR by default (no installation, very fast); Tesseract optional with language,
@@ -51,9 +52,11 @@ Feature checklist and original defaults: [docs/features.md](docs/features.md).
 | `Delete` | Delete the picked annotation |
 | `Ctrl+D` | Duplicate the picked annotation |
 | `Enter` | Edit the picked text (double-click does the same) |
+| `L` | Show or hide the list of drawings |
 
 Pick an annotation with a click while the select tool is active (or `Ctrl` + click with any tool); drag the square
-handles that appear to reshape it.
+handles that appear to reshape it. The list of drawings (toolbar button or `L`) picks a drawing by its row, changes
+its stacking order (buttons or drag a row) and duplicates or deletes it.
 
 All of them can be changed in the options dialog.
 

@@ -18,7 +18,7 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows_numerics::Vector2;
 
 use super::annot::{Baked, Renderer};
-use super::ui_paint::{Chrome, FlyoutView, ToolbarView};
+use super::ui_paint::{Chrome, FlyoutView, LayersView, ToolbarView};
 use crate::gfx::{color, rect_i, Gfx, Surface};
 
 /// Where the size label is anchored.
@@ -51,9 +51,12 @@ pub struct Scene<'a> {
     pub caret: Option<(D2D_RECT_F, Rgba)>,
     /// The annotation picked for moving: a frame is drawn around it.
     pub highlight: Option<RectF>,
+    /// The drawing under the pointer in the list of drawings.
+    pub hovered: Option<RectF>,
     /// The points of the picked annotation that can be dragged to change its shape.
     pub handles: &'a [PointF],
     pub toolbar: Option<ToolbarView<'a>>,
+    pub layers: Option<LayersView<'a>>,
     pub flyout: Option<FlyoutView<'a>>,
     pub tooltip: Option<Tooltip>,
 }
@@ -174,12 +177,18 @@ impl Painter {
             if let Some(bounds) = scene.highlight {
                 self.draw_highlight(gfx, bounds);
             }
+            if let Some(bounds) = scene.hovered {
+                self.draw_highlight(gfx, bounds);
+            }
             for p in scene.handles {
                 self.draw_handle(gfx, *p);
             }
             if let Some((text, anchor)) = &scene.label {
                 self.draw_label(gfx, text, *anchor, scene.selection, scene.size)?;
             }
+        }
+        if let Some(layers) = &scene.layers {
+            self.chrome.draw_layers(gfx, layers)?;
         }
         if let Some(toolbar) = &scene.toolbar {
             self.chrome.draw_toolbar(gfx, toolbar)?;
