@@ -50,6 +50,7 @@ implemented **and** verified in the Rust rewrite. "Improvement" items go beyond 
 - [x] Improvement: a list of drawings (toolbar button or `L`) with one row per drawing, frontmost first: click a row to pick it, double-click the row of a text to edit it, buttons to bring it to the front / forward / backward / to the back, duplicate and delete it, drag a row to reorder, wheel and scrollbar for long lists, hover outlines the drawing; every change is one undo step (verified end to end with posted messages, and pixel exact on the clipboard for the stacking order)
 - [x] Improvement: own hotkeys for the stacking order of the picked drawing: `Home` (to front), `PageUp` (forward), `PageDown` (backward), `End` (to back); configurable in the options dialog (verified end to end with posted key messages)
 - [x] Improvement: change the color, transparency, pen size, blur radius, pixelation block size or font of a picked annotation with the pen color button, the font button and the flyout sliders (only what applies to the shape; the pen follows, the toolbar shows the picked values); one undo step per dialog result, slider drag or wheel notch (verified end to end with posted mouse messages, pixel exact on the clipboard for the transparency)
+- [x] Improvement: the list of drawings remembers whether it was open and comes back that way in the next capture (`general.layers_open` in `config.toml`; verified end to end across three captures)
 - [ ] Not implemented yet: resize a text
 
 ## Output actions

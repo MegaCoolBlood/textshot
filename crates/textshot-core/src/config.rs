@@ -42,6 +42,8 @@ pub struct General {
     pub dim_alpha: u8,
     pub last_save_folder: String,
     pub last_extension: String,
+    /// The list of drawings was open when the last capture ended; it opens again with the next one.
+    pub layers_open: bool,
 }
 
 impl Default for General {
@@ -52,6 +54,7 @@ impl Default for General {
             dim_alpha: 100,
             last_save_folder: String::new(),
             last_extension: ".jpg".into(),
+            layers_open: false,
         }
     }
 }
@@ -737,6 +740,22 @@ mod tests {
             c.hotkeys.capture.redo,
             Config::default().hotkeys.capture.redo
         );
+    }
+
+    #[test]
+    fn the_list_of_drawings_is_closed_by_default_and_remembered_in_the_file() {
+        assert!(!Config::default().general.layers_open);
+        let old = Config::from_toml("[general]\nprewarm = false\n").unwrap();
+        assert!(
+            !old.general.layers_open,
+            "files from older versions stay valid"
+        );
+
+        let mut c = Config::default();
+        c.general.layers_open = true;
+        let text = c.to_toml().unwrap();
+        assert!(text.contains("layers_open = true"));
+        assert!(Config::from_toml(&text).unwrap().general.layers_open);
     }
 
     #[test]

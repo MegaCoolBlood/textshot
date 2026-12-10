@@ -281,12 +281,16 @@ impl App {
         }
     }
 
-    /// Keeps the pen and font of the last capture for the next one.
+    /// Keeps the pen, font and list state of the last capture for the next one.
     fn remember_tool_settings(&self, settings: overlay::ToolSettings) {
         let mut cfg = self.cfg.borrow_mut();
-        if cfg.pen != settings.pen || cfg.font != settings.font {
+        if cfg.pen != settings.pen
+            || cfg.font != settings.font
+            || cfg.general.layers_open != settings.layers_open
+        {
             cfg.pen = settings.pen;
             cfg.font = settings.font;
+            cfg.general.layers_open = settings.layers_open;
             self.paths.save_config(&cfg);
         }
     }
