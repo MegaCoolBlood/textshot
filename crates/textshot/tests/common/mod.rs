@@ -50,6 +50,12 @@ pub const HOTKEY_FULL_SCREENSHOT: usize = 2;
 pub const HOTKEY_LAST_SCREENSHOT: usize = 4;
 
 pub const VK_ESCAPE: usize = 0x1B;
+pub const VK_TAB: usize = 0x09;
+pub const VK_RIGHT: usize = 0x27;
+/// Number of tools Tab cycles through (`Tool::ALL`).
+pub const TOOL_COUNT: usize = 9;
+/// Presses of Tab from the Select tool to the Block tool.
+pub const TABS_TO_BLOCK: usize = 2;
 
 /// Generous on purpose: the tests run on machines without a GPU and with debug builds. The real
 /// budgets are measured in `docs/performance.md`.
@@ -288,8 +294,32 @@ impl Instance {
         );
     }
 
+    /// Presses a key in the overlay with a posted message (modifiers are those of the real
+    /// keyboard, so only plain keys are reliable).
+    pub fn press_key(&self, overlay: HWND, vk: usize) {
+        post(overlay, WM_KEYDOWN, vk, 0);
+    }
+
+    /// Waits until the log contains `text`; panics with the log otherwise.
+    pub fn wait_for_log(&self, text: &str) {
+        let found = wait_for(Duration::from_secs(5), || {
+            self.log().contains(text).then_some(())
+        });
+        assert!(
+            found.is_some(),
+            "no `{text}` in the log after 5 s:\n{}",
+            self.log()
+        );
+    }
+
     /// Drags a selection with posted mouse messages; the points are in screen coordinates.
     pub fn drag_selection(&self, overlay: HWND, from: (i32, i32), to: (i32, i32)) {
+        self.drag(overlay, from, to);
+    }
+
+    /// Drags with the left button from `from` to `to` (screen coordinates), using posted mouse
+    /// messages: a drawing, a selection or a picked-up annotation, depending on the tool.
+    pub fn drag(&self, overlay: HWND, from: (i32, i32), to: (i32, i32)) {
         let (left, top, _, _) = virtual_screen();
         let at = |p: (i32, i32)| ((p.1 - top) << 16 | ((p.0 - left) & 0xFFFF)) as isize;
         let middle = ((from.0 + to.0) / 2, (from.1 + to.1) / 2);
