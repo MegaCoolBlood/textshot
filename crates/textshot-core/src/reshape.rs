@@ -35,7 +35,7 @@ pub struct Anchor {
 /// rectangle, block, blur or pixelation, and the same eight around a free-hand stroke (which
 /// scales it), and four corners around text (which scale its font).
 pub fn anchors(a: &Annotation) -> Vec<Anchor> {
-    match &a.shape {
+    let mut anchors = match &a.shape {
         Shape::Line { a, b } | Shape::Arrow { a, b } => [*a, *b]
             .into_iter()
             .enumerate()
@@ -53,6 +53,23 @@ pub fn anchors(a: &Annotation) -> Vec<Anchor> {
             corner_anchors(RectF::new(pos.x, pos.y, pos.x + size.0, pos.y + size.1))
         }
         Shape::Free(_) => Vec::new(),
+    };
+    if a.rotation != 0 {
+        let c = a.local_bounds().center();
+        for anchor in &mut anchors {
+            anchor.pos = anchor.pos.rotated(c, a.rotation);
+            anchor.cursor = rotated_cursor(anchor.cursor, a.rotation);
+        }
+    }
+    anchors
+}
+
+fn rotated_cursor(cursor: CursorKind, degrees: i32) -> CursorKind {
+    use CursorKind::{SizeNESW, SizeNS, SizeNWSE, SizeWE};
+    let axes = [SizeWE, SizeNWSE, SizeNS, SizeNESW];
+    match axes.iter().position(|&axis| axis == cursor) {
+        Some(i) => axes[(i + ((degrees.rem_euclid(180) + 22) / 45) as usize) % 4],
+        None => cursor,
     }
 }
 
@@ -179,7 +196,50 @@ impl ReshapeDrag {
             self.area.top,
             self.area.bottom,
         );
-        dragged(&self.original.shape, self.index, (dx, dy), shift, self.area)
+        if self.original.rotation == 0 || (dx == 0.0 && dy == 0.0) {
+            return dragged(&self.original.shape, self.index, (dx, dy), shift, self.area);
+        }
+        let angle = self.original.rotation;
+        let delta = PointF::new(dx, dy).rotated(PointF::default(), -angle);
+        let old_center = self.original.local_bounds().center();
+        let old_bounds = self.original.bounds();
+        // Reshape in local space, then keep the unmoved points fixed in screen space even
+        // though resizing changes the center about which the renderer rotates.
+        let candidate = |fraction: f32| {
+            let mut shape = dragged(
+                &self.original.shape,
+                self.index,
+                (delta.x * fraction, delta.y * fraction),
+                shift,
+                RectF::new(-f32::MAX, -f32::MAX, f32::MAX, f32::MAX),
+            );
+            let local = shape.local_bounds(self.original.style);
+            let c = local.center();
+            let world = c.rotated(old_center, angle);
+            shape.translate(world.x - c.x, world.y - c.y);
+            let bounds = local
+                .rotated_bounds(angle)
+                .translate(world.x - c.x, world.y - c.y);
+            let fits = bounds.left >= self.area.left.min(old_bounds.left) - 0.001
+                && bounds.top >= self.area.top.min(old_bounds.top) - 0.001
+                && bounds.right <= self.area.right.max(old_bounds.right) + 0.001
+                && bounds.bottom <= self.area.bottom.max(old_bounds.bottom) + 0.001;
+            (shape, fits)
+        };
+        let (shape, fits) = candidate(1.0);
+        if fits {
+            return shape;
+        }
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..12 {
+            let mid = (lo + hi) / 2.0;
+            if candidate(mid).1 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        candidate(lo).0
     }
 }
 
@@ -369,6 +429,8 @@ mod tests {
     fn annotation(shape: Shape) -> Annotation {
         Annotation {
             id: 7,
+            form: Default::default(),
+            rotation: 0,
             shape,
             style: Style {
                 color: Rgba::RED,
@@ -389,6 +451,23 @@ mod tests {
         ReshapeDrag::begin(a.clone(), index, area(), PointI::new(from.0, from.1))
             .expect("the anchor exists")
             .shape_at(PointI::new(to.0, to.1), false)
+    }
+
+    #[test]
+    fn reshaping_a_rotated_block_keeps_the_opposite_world_corner_fixed() {
+        let mut a = annotation(Shape::Block(RectF::new(100.0, 120.0, 180.0, 160.0)));
+        a.rotation = 90;
+        let handles = anchors(&a);
+        let from = handles[2].pos;
+        a.shape = drag(
+            &a,
+            2,
+            (from.x as i32, from.y as i32),
+            (from.x as i32 - 10, from.y as i32 + 20),
+        );
+        let new = anchors(&a);
+        assert!(new[0].pos.distance(handles[0].pos) < 0.001);
+        assert!(new[2].pos.distance(from.translate(-10.0, 20.0)) < 0.001);
     }
 
     #[test]

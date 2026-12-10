@@ -36,6 +36,16 @@ impl PointF {
     pub fn translate(self, dx: f32, dy: f32) -> PointF {
         PointF::new(self.x + dx, self.y + dy)
     }
+
+    /// Clockwise rotation in screen coordinates.
+    pub fn rotated(self, center: PointF, degrees: i32) -> PointF {
+        if degrees == 0 {
+            return self;
+        }
+        let (s, c) = (degrees as f32).to_radians().sin_cos();
+        let (x, y) = (self.x - center.x, self.y - center.y);
+        center.translate(c * x - s * y, s * x + c * y)
+    }
 }
 
 /// Half-open integer rectangle, always normalized (`left <= right`, `top <= bottom`).
@@ -48,6 +58,24 @@ pub struct RectI {
 }
 
 impl RectI {
+    /// End pixel of a square drag. Both axes stop when either reaches the selection edge.
+    pub fn square_end(self, start: PointI, pointer: PointI) -> PointI {
+        let (dx, dy) = (pointer.x - start.x, pointer.y - start.y);
+        let (sx, sy) = (if dx < 0 { -1 } else { 1 }, if dy < 0 { -1 } else { 1 });
+        let room_x = if sx < 0 {
+            start.x - self.left
+        } else {
+            self.right - 1 - start.x
+        };
+        let room_y = if sy < 0 {
+            start.y - self.top
+        } else {
+            self.bottom - 1 - start.y
+        };
+        let side = dx.abs().max(dy.abs()).min(room_x).min(room_y);
+        PointI::new(start.x + sx * side, start.y + sy * side)
+    }
+
     /// Creates a rectangle; swapped edges are normalized.
     pub fn new(left: i32, top: i32, right: i32, bottom: i32) -> Self {
         Self {
@@ -154,6 +182,35 @@ pub struct RectF {
 }
 
 impl RectF {
+    /// Axis-aligned extent after rotating about the center.
+    pub fn rotated_bounds(self, degrees: i32) -> RectF {
+        if degrees == 0 {
+            return self;
+        }
+        let c = self.center();
+        let (s, cos) = (degrees as f32).to_radians().sin_cos();
+        let w = (cos.abs() * self.width() + s.abs() * self.height()) * 0.5;
+        let h = (s.abs() * self.width() + cos.abs() * self.height()) * 0.5;
+        RectF::new(c.x - w, c.y - h, c.x + w, c.y + h)
+    }
+
+    /// Center of the rectangle in physical pixels.
+    pub fn center(self) -> PointF {
+        PointF::new(
+            (self.left + self.right) * 0.5,
+            (self.top + self.bottom) * 0.5,
+        )
+    }
+
+    /// Top, bottom right and bottom left vertices of an inscribed isosceles triangle.
+    pub fn triangle(self) -> [PointF; 3] {
+        [
+            PointF::new(self.center().x, self.top),
+            PointF::new(self.right, self.bottom),
+            PointF::new(self.left, self.bottom),
+        ]
+    }
+
     pub fn new(left: f32, top: f32, right: f32, bottom: f32) -> Self {
         Self {
             left: left.min(right),

@@ -6,8 +6,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Frames, fills, blur and pixelation can use a rectangle, oval or triangle. The shape button after the text tool
+  cycles through them; holding `Ctrl` while drawing a rectangle or oval makes a square or circle.
+- Pick a drawing (including text) and use **Settings > Rotation** to turn it about its center. The wheel adjusts
+  by 1 degree (`Shift` + wheel: 5 degrees). Rotation is undoable and is preserved when duplicating the drawing.
 - Drawn annotations can be changed afterwards. With the select tool (the default) click an annotation to pick it
-  up, or press `Ctrl` + drag with any tool. A picked annotation gets a frame and handles:
+  up, or press `Ctrl` + drag when not drawing a square or circle. A picked annotation gets a frame and handles:
   - Drag it to move it, or use the arrow keys (`Shift` = 10 px). `Esc` drops the pick first, then cancels.
   - Drag a handle to reshape it: the start or end point of a line or arrow (crosshair cursor; `Shift` =
     horizontal/vertical), the corners and sides of a rectangle, block, blur, pixelate or free-hand drawing,
@@ -15,7 +19,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
   - `Delete` removes it, `Ctrl+D` adds a copy next to it (the copy is picked).
   - Texts are edited again with a double-click, `Enter` or a click with the text tool; a text that is emptied
     is deleted.
-  Everything stays inside the selection, and one drag, one run of arrow key presses or one edit is one undo step
+  One drag, one run of arrow key presses or one edit is one undo step
   (`Ctrl+Z` / `Ctrl+Y`).
 - The options dialog has the three new in-capture actions (delete, duplicate, edit text) and grew taller to
   show all of them.

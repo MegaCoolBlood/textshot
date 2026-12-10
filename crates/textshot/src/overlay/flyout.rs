@@ -11,14 +11,16 @@ pub enum Slider {
     PenSize,
     /// Cell size of the pixelate tool in pixels.
     Pixelate,
+    Rotation,
 }
 
 impl Slider {
-    pub const ALL: [Slider; 4] = [
+    pub const ALL: [Slider; 5] = [
         Slider::Transparency,
         Slider::Blur,
         Slider::PenSize,
         Slider::Pixelate,
+        Slider::Rotation,
     ];
 
     pub fn range(self) -> (i32, i32) {
@@ -26,6 +28,7 @@ impl Slider {
             Slider::Transparency => (0, 100),
             Slider::Blur | Slider::PenSize => (1, 100),
             Slider::Pixelate => (2, 100),
+            Slider::Rotation => (-180, 180),
         }
     }
 
@@ -36,6 +39,7 @@ impl Slider {
             Slider::Blur => format!("Blur value: {value}/100"),
             Slider::PenSize => format!("Pen size: {value}/100"),
             Slider::Pixelate => format!("Pixelate block: {value}/100"),
+            Slider::Rotation => format!("Rotation: {value}\u{b0}"),
         }
     }
 }
@@ -63,10 +67,19 @@ const MARGIN: i32 = 4;
 
 impl Flyout {
     /// Places the flyout below (or above) the toolbar, centered under the settings `button`.
-    pub fn new(toolbar: &RectI, button: &RectI, bounds: &RectI, scale: f32) -> Flyout {
+    pub fn new(
+        toolbar: &RectI,
+        button: &RectI,
+        bounds: &RectI,
+        scale: f32,
+        picked: bool,
+    ) -> Flyout {
         let s = |v: i32| (v as f32 * scale).round() as i32;
         let (pad, label, track, gap) = (s(PADDING), s(LABEL), s(TRACK), s(ROW_GAP));
-        let rows = Slider::ALL.len() as i32;
+        let sliders = Slider::ALL
+            .into_iter()
+            .filter(|s| picked || *s != Slider::Rotation);
+        let rows = sliders.clone().count() as i32;
         let width = s(WIDTH);
         let height = 2 * pad + rows * (label + track) + (rows - 1) * gap;
         let at = place_below_or_above(toolbar, (width, height), bounds, s(MARGIN), false);
@@ -75,11 +88,10 @@ impl Flyout {
             .max(bounds.left);
         let rect = RectI::from_size(x, at.y, width, height);
         let mut y = rect.top + pad;
-        let rows = Slider::ALL
-            .iter()
+        let rows = sliders
             .map(|slider| {
                 let row = Row {
-                    slider: *slider,
+                    slider,
                     label: RectI::from_size(rect.left + pad, y, width - 2 * pad, label),
                     track: RectI::from_size(rect.left + pad, y + label, width - 2 * pad, track),
                 };
@@ -136,7 +148,13 @@ mod tests {
 
     fn flyout() -> Flyout {
         let toolbar = RectI::new(600, 400, 1400, 450);
-        Flyout::new(&toolbar, &RectI::new(800, 404, 836, 440), &MONITOR, 1.0)
+        Flyout::new(
+            &toolbar,
+            &RectI::new(800, 404, 836, 440),
+            &MONITOR,
+            1.0,
+            true,
+        )
     }
 
     #[test]
@@ -144,14 +162,21 @@ mod tests {
         let f = flyout();
         assert!(f.rect.top >= 450);
         assert!(f.rect.left >= 0 && f.rect.right <= 1920);
-        assert_eq!(f.rows.len(), 4);
+        assert_eq!(f.rows.len(), 5);
     }
 
     #[test]
     fn opens_above_the_toolbar_at_the_bottom_of_the_screen() {
         let toolbar = RectI::new(600, 1020, 1400, 1070);
-        let f = Flyout::new(&toolbar, &RectI::new(800, 1024, 836, 1060), &MONITOR, 1.0);
+        let f = Flyout::new(
+            &toolbar,
+            &RectI::new(800, 1024, 836, 1060),
+            &MONITOR,
+            1.0,
+            false,
+        );
         assert!(f.rect.bottom <= toolbar.top);
+        assert!(f.row(Slider::Rotation).is_none());
     }
 
     #[test]
@@ -172,7 +197,11 @@ mod tests {
             let (min, max) = slider.range();
             for v in [min, (min + max) / 2, max] {
                 let x = f.knob_x(slider, v).round() as i32;
-                assert_eq!(f.value_at(slider, x), v, "{slider:?} {v}");
+                let tolerance = i32::from(slider == Slider::Rotation);
+                assert!(
+                    (f.value_at(slider, x) - v).abs() <= tolerance,
+                    "{slider:?} {v}"
+                );
             }
         }
     }

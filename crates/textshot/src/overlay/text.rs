@@ -280,14 +280,21 @@ impl Overlay {
                 ))
             })
             .flatten();
+        let rotation = t.editing.as_ref().map_or(0, |a| a.rotation);
+        let size = if rotation == 0 {
+            (0.0, 0.0)
+        } else {
+            self.text_extent(text, &font)
+        };
         let annotation = Annotation {
             id: 0,
+            rotation,
+            form: Default::default(),
             shape: Shape::Text {
                 pos: t.pos,
                 text: text.to_string(),
                 font,
-                // A preview is never picked, so it needs no measured size.
-                size: (0.0, 0.0),
+                size,
             },
             style: Style { color, width: 1.0 },
         };

@@ -49,6 +49,7 @@ impl Overlay {
     pub(super) fn picked_value(&self, slider: Slider) -> Option<i32> {
         let a = self.picked()?;
         match (slider, &a.shape) {
+            (Slider::Rotation, _) => Some(a.rotation),
             (Slider::Transparency, _) => a.color().map(|c| i32::from(c.transparency_percent())),
             (Slider::PenSize, _) => a.stroke_width().map(|w| w.round() as i32),
             (Slider::Blur, Shape::Blur { radius, .. }) => Some(radius.round() as i32),
@@ -60,6 +61,7 @@ impl Overlay {
     /// The change a slider makes when it is moved to `value`.
     pub(super) fn slider_change(slider: Slider, value: i32) -> Restyle {
         match slider {
+            Slider::Rotation => Restyle::Rotation(value),
             Slider::Transparency => {
                 Restyle::Alpha(Rgba::alpha_from_transparency(value.clamp(0, 100) as u8))
             }
@@ -115,6 +117,15 @@ impl Overlay {
                     r.right,
                     r.bottom
                 );
+                if let Some(f) = layout.and_then(|l| l.button_rect(Button::Form)) {
+                    log::debug!(
+                        "form button at {},{},{},{}",
+                        f.left,
+                        f.top,
+                        f.right,
+                        f.bottom
+                    );
+                }
             }
         }
     }
