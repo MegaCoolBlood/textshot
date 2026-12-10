@@ -21,6 +21,7 @@ use textshot_core::color::Rgba;
 use textshot_core::config::{CaptureAction, CaptureHotkeys, Config, FontConfig, Pen};
 use textshot_core::geometry::{CursorKind, PointI, RectI};
 use textshot_core::hotkey::Modifiers;
+use textshot_core::pick::MoveDrag;
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap1, ID2D1Image};
@@ -37,10 +38,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetForegroundWindow, LoadCursorW,
     RegisterClassExW, SetCursor, SetForegroundWindow, ShowWindow, HTCLIENT, IDC_ARROW, IDC_CROSS,
-    IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, SW_SHOW, WM_CHAR,
-    WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
-    WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, SW_SHOW,
+    WM_CHAR, WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_TIMER, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::gfx::{Frame, Gfx, Surface};
@@ -101,6 +102,10 @@ struct Overlay {
     gesture: Option<Gesture>,
     text: Option<text::Session>,
     press: Press,
+    /// The annotation picked for moving (shown with an outline); arrow keys move it.
+    selected: Option<u64>,
+    /// The annotation being dragged with the mouse.
+    grab: Option<MoveDrag>,
     hover: Option<Button>,
     flyout_open: bool,
     /// Bounds (overlay coordinates) and UI scale of every monitor.
@@ -249,6 +254,8 @@ fn build(
         gesture: None,
         text: None,
         press: Press::None,
+        selected: None,
+        grab: None,
         hover: None,
         flyout_open: false,
         monitors: monitors(origin),
@@ -374,6 +381,7 @@ fn cursor_id(kind: CursorKind) -> PCWSTR {
         CursorKind::SizeNWSE => IDC_SIZENWSE,
         CursorKind::SizeNESW => IDC_SIZENESW,
         CursorKind::Text => IDC_IBEAM,
+        CursorKind::Hand => IDC_HAND,
     }
 }
 
@@ -485,6 +493,10 @@ impl Overlay {
         let layout = self.toolbar_layout();
         let flyout = layout.as_ref().and_then(|l| self.flyout_layout(l));
         let tooltip = layout.as_ref().and_then(|l| self.tooltip(l));
+        let highlight = self
+            .selected_annotation()
+            .and_then(|id| self.doc.get(id))
+            .map(|a| a.bounds());
         let toolbar = layout.as_ref().map(|layout| ToolbarView {
             layout,
             active: self.effective_tool(),
@@ -511,6 +523,7 @@ impl Overlay {
                 label,
                 preview: preview.as_ref(),
                 caret,
+                highlight,
                 toolbar,
                 flyout: flyout_view,
                 tooltip,
@@ -615,6 +628,11 @@ impl Overlay {
                 self.invalidate();
                 Step::handled(0)
             }
+            CaptureAction::Cancel if self.selected_annotation().is_some() => {
+                self.selected = None;
+                self.invalidate();
+                Step::handled(0)
+            }
             CaptureAction::Cancel => Step::end(End::Cancel),
             CaptureAction::MoveUp => self.nudge(0, -step),
             CaptureAction::MoveDown => self.nudge(0, step),
@@ -638,9 +656,15 @@ impl Overlay {
         }
     }
 
+    /// Moves the picked annotation, or the selection if none is picked.
     fn nudge(&mut self, dx: i32, dy: i32) -> Step {
-        if self.selection.nudge(dx, dy) {
-            self.invalidate();
+        match self.selected_annotation() {
+            Some(id) => self.nudge_annotation(id, dx, dy),
+            None => {
+                if self.selection.nudge(dx, dy) {
+                    self.invalidate();
+                }
+            }
         }
         Step::handled(0)
     }

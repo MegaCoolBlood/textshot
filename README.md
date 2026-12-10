@@ -14,7 +14,8 @@ and then copy the image, save it, open it, or extract the text from it – all w
   the desktop is grabbed on the GPU (DXGI desktop duplication) so the overlay appears in about 45 ms even on a
   three-monitor setup (GDI is the automatic fallback)
 - **Selection**: move, resize by 8 handles, nudge with the arrow keys, live `W x H` label
-- **Annotation**: rectangle, filled block, blur, line, arrow, free-hand, text; color with alpha, pen size, font; undo/redo
+- **Annotation**: rectangle, filled block, blur, line, arrow, free-hand, text; color with alpha, pen size, font; undo/redo;
+  drawn elements can be moved afterwards (drag with the select tool, or pick and use the arrow keys)
 - **Outputs**: copy image, save (png/jpg/bmp/gif/tif), open in default viewer, copy text (OCR), Google search of the
   recognized text, Google Lens
 - **OCR**: Windows built-in OCR by default (no installation, very fast); Tesseract optional with language,
@@ -35,7 +36,7 @@ Feature checklist and original defaults: [docs/features.md](docs/features.md).
 
 | In capture | Action |
 |---|---|
-| `Esc` | Cancel |
+| `Esc` | Cancel (first drops a picked annotation) |
 | `Tab` | Next tool |
 | `Ctrl+Z` | Undo |
 | `Ctrl+C` | Copy image |
@@ -45,7 +46,7 @@ Feature checklist and original defaults: [docs/features.md](docs/features.md).
 | `Ctrl+T` | Recognize text with options |
 | `Ctrl+F` | Google search |
 | `Ctrl+G` | Google Lens |
-| Arrow keys | Nudge selection by 1 px |
+| Arrow keys | Nudge the picked annotation, or the selection if none is picked (`Shift` = 10 px) |
 
 All of them can be changed in the options dialog.
 
