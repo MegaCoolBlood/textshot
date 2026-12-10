@@ -9,8 +9,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - Drawn annotations can be changed afterwards. With the select tool (the default) click an annotation to pick it
   up, or press `Ctrl` + drag with any tool. A picked annotation gets a frame and handles:
   - Drag it to move it, or use the arrow keys (`Shift` = 10 px). `Esc` drops the pick first, then cancels.
-  - Drag a handle to reshape it: the start or end point of a line or arrow (`Shift` = horizontal/vertical),
-    the corners and sides of a rectangle, block, blur, pixelate or free-hand drawing.
+  - Drag a handle to reshape it: the start or end point of a line or arrow (crosshair cursor; `Shift` =
+    horizontal/vertical), the corners and sides of a rectangle, block, blur, pixelate or free-hand drawing
+    (resize cursors).
   - `Delete` removes it, `Ctrl+D` adds a copy next to it (the copy is picked).
   - Texts are edited again with a double-click, `Enter` or a click with the text tool; a text that is emptied
     is deleted.

@@ -42,7 +42,8 @@ pub fn anchors(a: &Annotation) -> Vec<Anchor> {
             .map(|(index, pos)| Anchor {
                 index,
                 pos,
-                cursor: CursorKind::SizeAll,
+                // Not SizeAll (moves the selection) nor Hand (moves the whole drawing).
+                cursor: CursorKind::Cross,
             })
             .collect(),
         Shape::Rect(r) | Shape::Block(r) => rect_anchors(*r),
@@ -308,6 +309,29 @@ mod tests {
             let found: Vec<_> = anchors(&annotation(shape)).iter().map(|a| a.pos).collect();
             assert_eq!(found, vec![pt(10.5, 20.5), pt(90.5, 60.5)]);
         }
+    }
+
+    #[test]
+    fn a_line_end_has_its_own_cursor_unlike_moving_the_selection_or_a_drawing() {
+        let line = annotation(Shape::Line {
+            a: pt(10.5, 20.5),
+            b: pt(90.5, 60.5),
+        });
+        for anchor in anchors(&line) {
+            assert_eq!(anchor.cursor, CursorKind::Cross);
+            assert_ne!(
+                anchor.cursor,
+                Handle::Move.cursor(),
+                "the selection's cursor"
+            );
+            assert_ne!(
+                anchor.cursor,
+                CursorKind::Hand,
+                "the cursor of a whole drawing"
+            );
+        }
+        let grabbed = ReshapeDrag::begin(line, 1, area(), PointI::new(90, 60)).unwrap();
+        assert_eq!(grabbed.cursor(), CursorKind::Cross);
     }
 
     #[test]
