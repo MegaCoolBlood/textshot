@@ -206,10 +206,13 @@ pub enum CaptureAction {
     MoveDown,
     MoveLeft,
     MoveRight,
+    DeleteAnnotation,
+    DuplicateAnnotation,
+    EditText,
 }
 
 impl CaptureAction {
-    pub const ALL: [CaptureAction; 15] = [
+    pub const ALL: [CaptureAction; 18] = [
         CaptureAction::Cancel,
         CaptureAction::ChangeTool,
         CaptureAction::Undo,
@@ -225,6 +228,9 @@ impl CaptureAction {
         CaptureAction::MoveDown,
         CaptureAction::MoveLeft,
         CaptureAction::MoveRight,
+        CaptureAction::DeleteAnnotation,
+        CaptureAction::DuplicateAnnotation,
+        CaptureAction::EditText,
     ];
 
     pub fn label(self) -> &'static str {
@@ -244,6 +250,9 @@ impl CaptureAction {
             CaptureAction::MoveDown => "Move selection down",
             CaptureAction::MoveLeft => "Move selection left",
             CaptureAction::MoveRight => "Move selection right",
+            CaptureAction::DeleteAnnotation => "Delete selected drawing",
+            CaptureAction::DuplicateAnnotation => "Duplicate selected drawing",
+            CaptureAction::EditText => "Edit selected text",
         }
     }
 }
@@ -266,6 +275,9 @@ pub struct CaptureHotkeys {
     pub move_down: Hotkey,
     pub move_left: Hotkey,
     pub move_right: Hotkey,
+    pub delete_annotation: Hotkey,
+    pub duplicate_annotation: Hotkey,
+    pub edit_text: Hotkey,
 }
 
 impl Default for CaptureHotkeys {
@@ -286,6 +298,9 @@ impl Default for CaptureHotkeys {
             move_down: Hotkey::plain(hotkey::VK_DOWN),
             move_left: Hotkey::plain(hotkey::VK_LEFT),
             move_right: Hotkey::plain(hotkey::VK_RIGHT),
+            delete_annotation: Hotkey::plain(hotkey::VK_DELETE),
+            duplicate_annotation: Hotkey::ctrl(b'D'.into()),
+            edit_text: Hotkey::plain(hotkey::VK_RETURN),
         }
     }
 }
@@ -308,6 +323,9 @@ impl CaptureHotkeys {
             CaptureAction::MoveDown => self.move_down,
             CaptureAction::MoveLeft => self.move_left,
             CaptureAction::MoveRight => self.move_right,
+            CaptureAction::DeleteAnnotation => self.delete_annotation,
+            CaptureAction::DuplicateAnnotation => self.duplicate_annotation,
+            CaptureAction::EditText => self.edit_text,
         }
     }
 
@@ -328,6 +346,9 @@ impl CaptureHotkeys {
             CaptureAction::MoveDown => self.move_down = hk,
             CaptureAction::MoveLeft => self.move_left = hk,
             CaptureAction::MoveRight => self.move_right = hk,
+            CaptureAction::DeleteAnnotation => self.delete_annotation = hk,
+            CaptureAction::DuplicateAnnotation => self.duplicate_annotation = hk,
+            CaptureAction::EditText => self.edit_text = hk,
         }
     }
 
@@ -749,6 +770,30 @@ mod tests {
         let mut k = k;
         k.set(CaptureAction::Undo, Hotkey::ctrl(0x51));
         assert_eq!(k.get(CaptureAction::Undo), Hotkey::ctrl(0x51));
+    }
+
+    #[test]
+    fn drawings_are_edited_with_delete_ctrl_d_and_enter_by_default() {
+        let k = CaptureHotkeys::default();
+        assert_eq!(
+            k.action_for(hotkey::VK_DELETE, Modifiers::NONE),
+            Some(CaptureAction::DeleteAnnotation)
+        );
+        assert_eq!(
+            k.action_for(0x44, Modifiers::CTRL),
+            Some(CaptureAction::DuplicateAnnotation)
+        );
+        assert_eq!(
+            k.action_for(hotkey::VK_RETURN, Modifiers::NONE),
+            Some(CaptureAction::EditText)
+        );
+        let mut k = k;
+        k.set(CaptureAction::DeleteAnnotation, Hotkey::plain(0x71));
+        assert_eq!(k.action_for(hotkey::VK_DELETE, Modifiers::NONE), None);
+        assert_eq!(
+            k.action_for(0x71, Modifiers::NONE),
+            Some(CaptureAction::DeleteAnnotation)
+        );
     }
 
     #[test]

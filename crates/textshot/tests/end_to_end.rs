@@ -432,3 +432,172 @@ fn a_moved_annotation_is_exported_at_its_new_place() {
         "{wrong} pixels are not where the block was moved to"
     );
 }
+
+#[test]
+fn a_picked_annotation_is_deleted_with_the_delete_key() {
+    let Some(desktop) = desktop() else { return };
+    let app = Instance::start(&desktop, &test_config());
+    let (left, top, _, _) = virtual_screen();
+
+    app.post_command(ID_CAPTURE);
+    let overlay = app.wait_for_overlay(5 * SECOND);
+    app.drag_selection(overlay, (left + 100, top + 100), (left + 299, top + 249));
+    draw_block(
+        &app,
+        overlay,
+        (left + 150, top + 150),
+        (left + 179, top + 169),
+    );
+
+    // Nothing is picked yet, so Delete does nothing.
+    app.press_key(overlay, VK_DELETE);
+    app.click(overlay, (left + 160, top + 160));
+    app.press_key(overlay, VK_DELETE);
+    app.wait_for_log("deleted annotation 1");
+
+    // The block is gone: a second Delete has nothing to remove.
+    app.press_key(overlay, VK_DELETE);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        app.log_count("deleted annotation"),
+        1,
+        "log:\n{}",
+        app.log()
+    );
+    app.cancel_overlay(overlay);
+}
+
+#[test]
+fn a_picked_annotation_is_duplicated_and_the_copy_is_picked() {
+    let Some(desktop) = desktop() else { return };
+    let mut cfg = test_config();
+    // Posted messages carry no modifier state, so the test uses a plain key for Ctrl+D.
+    cfg.hotkeys.capture.duplicate_annotation = "F3".parse().unwrap();
+    let app = Instance::start(&desktop, &cfg);
+    let (left, top, _, _) = virtual_screen();
+
+    app.post_command(ID_CAPTURE);
+    let overlay = app.wait_for_overlay(5 * SECOND);
+    app.drag_selection(overlay, (left + 100, top + 100), (left + 299, top + 249));
+    draw_block(
+        &app,
+        overlay,
+        (left + 150, top + 150),
+        (left + 179, top + 169),
+    );
+
+    app.click(overlay, (left + 160, top + 160));
+    app.press_key(overlay, VK_F3);
+    app.wait_for_log("duplicated annotation 1 as 2");
+
+    // The copy is the picked one, so the next duplicate is a copy of the copy.
+    app.press_key(overlay, VK_F3);
+    app.wait_for_log("duplicated annotation 2 as 3");
+    // The first Esc drops the pick, the second one cancels the capture.
+    app.press_key(overlay, VK_ESCAPE);
+    app.cancel_overlay(overlay);
+}
+
+#[test]
+fn a_handle_of_a_picked_block_reshapes_it() {
+    let Some(desktop) = desktop() else { return };
+    let app = Instance::start(&desktop, &test_config());
+    let (left, top, _, _) = virtual_screen();
+
+    app.post_command(ID_CAPTURE);
+    let overlay = app.wait_for_overlay(5 * SECOND);
+    app.drag_selection(overlay, (left + 100, top + 100), (left + 299, top + 249));
+    draw_block(
+        &app,
+        overlay,
+        (left + 150, top + 150),
+        (left + 179, top + 169),
+    );
+
+    // The press picks the block, the next one grabs its bottom right corner.
+    app.click(overlay, (left + 160, top + 160));
+    app.drag(overlay, (left + 179, top + 169), (left + 209, top + 199));
+    app.wait_for_log("reshaped annotation 1 with the mouse");
+    assert_eq!(app.log_count("moved annotation"), 0, "log:\n{}", app.log());
+    app.press_key(overlay, VK_ESCAPE);
+    app.cancel_overlay(overlay);
+}
+
+#[test]
+fn a_text_is_edited_with_a_double_click_and_deleted_when_it_is_emptied() {
+    let Some(desktop) = desktop() else { return };
+    let app = Instance::start(&desktop, &test_config());
+    let (left, top, _, _) = virtual_screen();
+
+    app.post_command(ID_CAPTURE);
+    let overlay = app.wait_for_overlay(5 * SECOND);
+    app.drag_selection(overlay, (left + 100, top + 100), (left + 299, top + 249));
+
+    // Write "Hi" with the Text tool; Esc finishes the text and keeps the tool.
+    for _ in 0..TABS_TO_TEXT {
+        app.press_key(overlay, VK_TAB);
+    }
+    app.click(overlay, (left + 150, top + 180));
+    app.type_text(overlay, "Hi");
+    app.press_key(overlay, VK_ESCAPE);
+    app.press_key(overlay, VK_TAB);
+
+    // The double-click opens the text again; "!" is added at its end.
+    app.double_click(overlay, (left + 152, top + 180));
+    app.type_text(overlay, "!");
+    app.press_key(overlay, VK_ESCAPE);
+    app.wait_for_log("edited text of annotation 1");
+
+    // The edited text stays picked: Enter edits it, and nothing is left after the Backspaces.
+    app.press_key(overlay, VK_RETURN);
+    for _ in 0.."Hi!".len() {
+        app.press_key(overlay, VK_BACK);
+    }
+    app.press_key(overlay, VK_ESCAPE);
+    app.wait_for_log("deleted annotation 1 (its text was emptied)");
+    app.cancel_overlay(overlay);
+}
+
+#[test]
+#[ignore = "replaces the clipboard content"]
+fn a_reshaped_annotation_is_exported_with_its_new_shape() {
+    let Some(desktop) = desktop() else { return };
+    let mut cfg = test_config();
+    cfg.hotkeys.capture.screenshot_to_clipboard = "F2".parse().unwrap();
+    let app = Instance::start(&desktop, &cfg);
+
+    let (left, top, _, _) = virtual_screen();
+    let green = (12, 200, 99);
+    let red = (255, 0, 0);
+    let _swatch = Swatch::show((left + 100, top + 100, 300, 200), green);
+    clear_clipboard();
+
+    app.post_command(ID_CAPTURE);
+    let overlay = app.wait_for_overlay(5 * SECOND);
+    // The image is 100x80 pixels; the selection starts at screen (150, 150).
+    app.drag_selection(overlay, (left + 150, top + 150), (left + 249, top + 229));
+    // A 20x20 red block at image (30, 20) ...
+    draw_block(
+        &app,
+        overlay,
+        (left + 180, top + 170),
+        (left + 199, top + 189),
+    );
+    // ... picked, and its bottom right corner pulled by (20, 20) to image (70, 60).
+    app.click(overlay, (left + 190, top + 180));
+    app.drag(overlay, (left + 199, top + 189), (left + 219, top + 209));
+    app.wait_for_log("reshaped annotation 1 with the mouse");
+    app.press_key(overlay, VK_F2);
+
+    let image = wait_for_clipboard_image(10 * SECOND)
+        .unwrap_or_else(|| panic!("no image on the clipboard:\n{}", app.log()));
+    assert_eq!((image.width, image.height), (100, 80));
+    let block = |x: usize, y: usize| (30..70).contains(&x) && (20..60).contains(&y);
+    let wrong = image
+        .rgb
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| **p != if block(i % 100, i / 100) { red } else { green })
+        .count();
+    assert_eq!(wrong, 0, "{wrong} pixels are not in the reshaped block");
+}

@@ -1,6 +1,6 @@
 //! Typing text onto the picture.
 
-use textshot_core::annotation::{Annotation, FontSpec, Shape, Style, TextEditor};
+use textshot_core::annotation::{Annotation, FontSpec, Shape, Style, TextEditor, Tool};
 use textshot_core::color::Rgba;
 use textshot_core::geometry::{PointF, PointI};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
@@ -26,6 +26,9 @@ pub struct Session {
     caret_on: bool,
     /// First half of a surrogate pair that arrived as its own `WM_CHAR`.
     high_surrogate: Option<u16>,
+    /// The annotation whose text is being changed. It stays hidden meanwhile and keeps its
+    /// font and color; typing replaces its text when the session ends.
+    editing: Option<Annotation>,
 }
 
 impl Overlay {
@@ -40,15 +43,26 @@ impl Overlay {
         }
     }
 
-    /// Starts typing at `p`, which becomes the middle of the first line.
-    pub(super) fn start_text(&mut self, p: PointI) {
-        self.commit_text();
-        self.text = Some(Session {
-            editor: TextEditor::new(),
-            pos: PointF::new(p.x as f32, p.y as f32 - self.font.size / 2.0),
-            caret_on: true,
-            high_surrogate: None,
-        });
+    /// Font and color of the text being typed: those of the annotation being edited, or the
+    /// ones chosen in the toolbar.
+    fn text_look(&self, editing: Option<&Annotation>) -> (FontSpec, Rgba) {
+        match editing {
+            Some(Annotation {
+                shape: Shape::Text { font, .. },
+                style,
+                ..
+            }) => (font.clone(), style.color),
+            _ => (self.font_spec(), self.font.color),
+        }
+    }
+
+    /// The annotation whose text is being edited; the composite leaves it out.
+    pub(super) fn editing_id(&self) -> Option<u64> {
+        self.text.as_ref()?.editing.as_ref().map(|a| a.id)
+    }
+
+    fn open_session(&mut self, session: Session) {
+        self.text = Some(session);
         // SAFETY: a timer of our own window; replaced if it exists already.
         unsafe {
             SetTimer(Some(self.hwnd), CARET_TIMER, CARET_BLINK_MS, None);
@@ -56,7 +70,44 @@ impl Overlay {
         self.invalidate();
     }
 
-    /// Turns the typed text into an annotation (nothing if it is blank).
+    /// Starts typing at `p`, which becomes the middle of the first line.
+    pub(super) fn start_text(&mut self, p: PointI) {
+        self.commit_text();
+        self.open_session(Session {
+            editor: TextEditor::new(),
+            pos: PointF::new(p.x as f32, p.y as f32 - self.font.size / 2.0),
+            caret_on: true,
+            high_surrogate: None,
+            editing: None,
+        });
+    }
+
+    /// Starts changing the text of the annotation `id` (nothing if it is not a text). The
+    /// caret is at the end of the old text.
+    pub(super) fn edit_text(&mut self, id: u64) {
+        self.commit_text();
+        let Some(original) = self.doc.get(id).cloned() else {
+            return;
+        };
+        let Shape::Text { pos, text, .. } = &original.shape else {
+            return;
+        };
+        let (pos, mut editor) = (*pos, TextEditor::new());
+        editor.insert_str(text);
+        self.selected = None;
+        // The original is drawn by the preview from now on.
+        self.stale = true;
+        self.open_session(Session {
+            editor,
+            pos,
+            caret_on: true,
+            high_surrogate: None,
+            editing: Some(original),
+        });
+    }
+
+    /// Turns the typed text into an annotation (nothing if it is blank), or puts it into the
+    /// annotation it was edited from. An edited text that was emptied is deleted.
     pub(super) fn commit_text(&mut self) {
         let Some(session) = self.text.take() else {
             return;
@@ -65,21 +116,42 @@ impl Overlay {
         unsafe {
             let _ = KillTimer(Some(self.hwnd), CARET_TIMER);
         }
+        let (font, color) = self.text_look(session.editing.as_ref());
         let text = session.editor.text();
-        if !text.trim().is_empty() {
-            let font = self.font_spec();
-            let size = self.text_extent(text, &font);
-            let shape = Shape::Text {
-                pos: session.pos,
-                text: text.to_string(),
-                font,
-                size,
-            };
-            let style = Style {
-                color: self.font.color,
-                width: 1.0,
-            };
-            self.doc.push(shape, style);
+        let style = Style { color, width: 1.0 };
+        let shape = (!text.trim().is_empty()).then(|| Shape::Text {
+            pos: session.pos,
+            text: text.to_string(),
+            size: self.text_extent(text, &font),
+            font,
+        });
+        match (&session.editing, shape) {
+            (None, Some(shape)) => {
+                self.doc.push(shape, style);
+            }
+            (None, None) => {}
+            (Some(original), shape) => {
+                // The original has to be drawn again, as it was or as it is now.
+                self.stale = true;
+                match shape {
+                    Some(shape) => {
+                        if self.doc.replace(original.id, shape, style) {
+                            log::debug!("edited text of annotation {}", original.id);
+                        }
+                        if self.effective_tool() == Tool::Select {
+                            self.selected = Some(original.id);
+                        }
+                    }
+                    None => {
+                        if self.doc.remove(original.id) {
+                            log::debug!(
+                                "deleted annotation {} (its text was emptied)",
+                                original.id
+                            );
+                        }
+                    }
+                }
+            }
         }
         self.invalidate();
     }
@@ -179,7 +251,7 @@ impl Overlay {
     /// The text as an annotation, and the caret to draw after it.
     pub(super) fn text_preview(&self) -> Option<(Annotation, Option<(D2D_RECT_F, Rgba)>)> {
         let t = self.text.as_ref()?;
-        let font = self.font_spec();
+        let (font, color) = self.text_look(t.editing.as_ref());
         let text = t.editor.text();
         let caret = t
             .caret_on
@@ -195,7 +267,7 @@ impl Overlay {
                         right: t.pos.x + x + width,
                         bottom: t.pos.y + y + h,
                     },
-                    self.font.color.with_alpha(255),
+                    color.with_alpha(255),
                 ))
             })
             .flatten();
@@ -208,10 +280,7 @@ impl Overlay {
                 // A preview is never picked, so it needs no measured size.
                 size: (0.0, 0.0),
             },
-            style: Style {
-                color: self.font.color,
-                width: 1.0,
-            },
+            style: Style { color, width: 1.0 },
         };
         Some((annotation, caret))
     }

@@ -111,6 +111,18 @@ pub fn clamp_translation(bounds: RectF, dx: f32, dy: f32, area: RectF) -> (f32, 
     )
 }
 
+/// Where a copy of an annotation with `bounds` goes: `offset` pixels right and down, or left
+/// and up on an axis where that would not fit into `area`. The copy is clamped like a move, so
+/// it only lies exactly on top of the original if there is no room at all.
+pub fn duplicate_offset(bounds: RectF, offset: f32, area: RectF) -> (f32, f32) {
+    let (dx, dy) = clamp_translation(bounds, offset, offset, area);
+    let (ux, uy) = clamp_translation(bounds, -offset, -offset, area);
+    (
+        if dx > 0.0 { dx } else { ux },
+        if dy > 0.0 { dy } else { uy },
+    )
+}
+
 /// Dragging one annotation with the mouse, from the press to the release.
 ///
 /// The pointer position decides the total offset from the press; [`MoveDrag::update`] returns
@@ -370,5 +382,22 @@ mod tests {
         // again as soon as that is within its reach.
         assert_eq!(drag.update(PointI::new(150, 20)), (-40.0, 0.0));
         assert_eq!(drag.total(), (130.0, 0.0));
+    }
+
+    #[test]
+    fn a_copy_goes_down_and_right_unless_that_leaves_the_area() {
+        let area = rect(100.0, 100.0, 300.0, 200.0);
+        let middle = rect(120.0, 120.0, 160.0, 140.0);
+        assert_eq!(duplicate_offset(middle, 10.0, area), (10.0, 10.0));
+        // Against the right edge it goes left, against the bottom edge up; each axis on its own.
+        let right = rect(250.0, 120.0, 300.0, 140.0);
+        assert_eq!(duplicate_offset(right, 10.0, area), (-10.0, 10.0));
+        let corner = rect(250.0, 150.0, 300.0, 200.0);
+        assert_eq!(duplicate_offset(corner, 10.0, area), (-10.0, -10.0));
+        // Some room is used, even if it is less than the offset.
+        let nearly = rect(250.0, 120.0, 296.0, 140.0);
+        assert_eq!(duplicate_offset(nearly, 10.0, area), (4.0, 10.0));
+        // Filling the area leaves no room anywhere: the copy lies on top of the original.
+        assert_eq!(duplicate_offset(area, 10.0, area), (0.0, 0.0));
     }
 }

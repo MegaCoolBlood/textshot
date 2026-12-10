@@ -4,7 +4,7 @@
 use anyhow::Result;
 use textshot_core::annotation::Annotation;
 use textshot_core::color::Rgba;
-use textshot_core::geometry::{place_label, PointI, RectF, RectI};
+use textshot_core::geometry::{place_label, PointF, PointI, RectF, RectI};
 use windows::core::w;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
@@ -51,6 +51,8 @@ pub struct Scene<'a> {
     pub caret: Option<(D2D_RECT_F, Rgba)>,
     /// The annotation picked for moving: a frame is drawn around it.
     pub highlight: Option<RectF>,
+    /// The points of the picked annotation that can be dragged to change its shape.
+    pub handles: &'a [PointF],
     pub toolbar: Option<ToolbarView<'a>>,
     pub flyout: Option<FlyoutView<'a>>,
     pub tooltip: Option<Tooltip>,
@@ -68,6 +70,8 @@ const BORDER: i32 = 2;
 /// Distance of the frame around a picked annotation from the annotation.
 const HIGHLIGHT_GAP: i32 = 3;
 const HIGHLIGHT_COLOR: Rgba = Rgba::new(0, 120, 215, 255);
+/// Side length (at a UI scale of 1.0) of the squares marking the points that can be dragged.
+const HANDLE_SIZE: f32 = 7.0;
 
 impl Painter {
     pub fn new(gfx: &Gfx, scale: f32) -> Result<Painter> {
@@ -170,6 +174,9 @@ impl Painter {
             if let Some(bounds) = scene.highlight {
                 self.draw_highlight(gfx, bounds);
             }
+            for p in scene.handles {
+                self.draw_handle(gfx, *p);
+            }
             if let Some((text, anchor)) = &scene.label {
                 self.draw_label(gfx, text, *anchor, scene.selection, scene.size)?;
             }
@@ -200,6 +207,16 @@ impl Painter {
         .inflate(HIGHLIGHT_GAP);
         self.frame(gfx, outer, Rgba::WHITE);
         self.frame(gfx, outer.inflate(-1), HIGHLIGHT_COLOR);
+    }
+
+    /// A small white square with a blue border around the point `p` of the picked annotation.
+    fn draw_handle(&self, gfx: &Gfx, p: PointF) {
+        // An odd size keeps the square centered on a pixel.
+        let half = (HANDLE_SIZE * self.scale / 2.0).round() as i32;
+        let (cx, cy) = (p.x.floor() as i32, p.y.floor() as i32);
+        let r = RectI::new(cx - half, cy - half, cx + half + 1, cy + half + 1);
+        self.fill(gfx, rect_i(r), Rgba::WHITE);
+        self.frame(gfx, r, HIGHLIGHT_COLOR);
     }
 
     /// The one pixel wide border of `r`.

@@ -1,10 +1,11 @@
 //! Mouse and toolbar interaction of the overlay.
 
-use textshot_core::annotation::{Style, Tool};
+use textshot_core::annotation::{Shape, Style, Tool};
 use textshot_core::color::Rgba;
 use textshot_core::config::CaptureAction;
 use textshot_core::geometry::{CursorKind, PointF, PointI, RectI};
-use textshot_core::pick::{clamp_translation, pick, MoveDrag};
+use textshot_core::pick::{clamp_translation, duplicate_offset, pick, MoveDrag};
+use textshot_core::reshape::{self, Anchor, ReshapeDrag};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, VK_CONTROL, VK_SHIFT,
 };
@@ -17,6 +18,10 @@ use super::{key_down, End, Modal, Overlay, Step};
 
 /// How far beside a thin annotation (at a UI scale of 1.0) a press still grabs it.
 const GRAB_TOLERANCE: f32 = 5.0;
+/// How far from the center of a handle (at a UI scale of 1.0) a press still grabs it.
+const HANDLE_REACH: f32 = 6.0;
+/// How far (at a UI scale of 1.0) a duplicate is placed from the original.
+const DUPLICATE_OFFSET: f32 = 10.0;
 
 /// What the pressed mouse button is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +33,8 @@ pub enum Press {
     Draw,
     /// Dragging an annotation to another place.
     Move,
+    /// Dragging a handle of an annotation to change its shape.
+    Reshape,
     /// Pressed on a toolbar button; it fires on release over the same button.
     Button(Button),
     Slider(Slider),
@@ -97,6 +104,9 @@ impl Overlay {
         if self.press == Press::Move {
             return CursorKind::Hand;
         }
+        if let (Press::Reshape, Some(drag)) = (self.press, &self.reshape) {
+            return drag.cursor();
+        }
         let p = self.cursor;
         let layout = self.toolbar_layout();
         let over_ui = layout.as_ref().is_some_and(|l| {
@@ -104,6 +114,9 @@ impl Overlay {
         });
         if over_ui {
             return CursorKind::Arrow;
+        }
+        if let Some((_, anchor)) = self.anchor_hit(p) {
+            return anchor.cursor;
         }
         if self.grabbable_at(p).is_some() {
             return CursorKind::Hand;
@@ -130,15 +143,35 @@ impl Overlay {
         pick(self.doc.items(), at, tolerance)
     }
 
-    /// The annotation a press at `p` would pick up: with the select tool, or with any tool
-    /// while Ctrl is held.
+    /// Whether a press may pick up annotations: with the select tool, or with any tool while
+    /// Ctrl is held.
+    fn can_grab(&self) -> bool {
+        self.effective_tool() == Tool::Select || key_down(VK_CONTROL.0)
+    }
+
+    /// The annotation a press at `p` would pick up.
     fn grabbable_at(&self, p: PointI) -> Option<u64> {
-        let can_grab = self.effective_tool() == Tool::Select || key_down(VK_CONTROL.0);
-        if can_grab {
+        if self.can_grab() {
             self.annotation_at(p)
         } else {
             None
         }
+    }
+
+    /// The handle of the picked annotation that a press at `p` would drag.
+    fn anchor_hit(&self, p: PointI) -> Option<(u64, Anchor)> {
+        if !self.can_grab() {
+            return None;
+        }
+        let id = self.selected_annotation()?;
+        let annotation = self.doc.get(id)?;
+        let reach = HANDLE_REACH * self.monitor_of(&self.selection.rect()?).1;
+        let at = PointF::new(p.x as f32 + 0.5, p.y as f32 + 0.5);
+        reshape::anchor_at(annotation, at, reach).map(|anchor| (id, anchor))
+    }
+
+    fn is_text(&self, id: u64) -> bool {
+        matches!(self.doc.get(id).map(|a| &a.shape), Some(Shape::Text { .. }))
     }
 
     pub(super) fn set_tool(&mut self, tool: Tool) {
@@ -224,9 +257,86 @@ impl Overlay {
         }
     }
 
+    /// Starts dragging the handle `index` of the annotation `id`, grabbed at `p`.
+    fn begin_reshape(&mut self, id: u64, index: usize, p: PointI) {
+        let (Some(original), Some(area)) = (self.doc.get(id).cloned(), self.selection.rect())
+        else {
+            return;
+        };
+        self.reshape = ReshapeDrag::begin(original, index, area.to_f(), p);
+        if self.reshape.is_some() {
+            self.press = Press::Reshape;
+            self.capture_mouse();
+            self.invalidate();
+        }
+    }
+
+    /// Gives the annotation the shape that belongs to where the pointer is.
+    fn drag_reshape(&mut self, p: PointI) {
+        let Some(drag) = &self.reshape else {
+            return;
+        };
+        let shape = drag.shape_at(p, key_down(VK_SHIFT.0));
+        if self.doc.set_shape_live(drag.id(), shape) {
+            self.stale = true;
+            self.invalidate();
+        }
+    }
+
+    /// Ends the drag: the whole change is one undo step.
+    fn drop_reshape(&mut self, p: PointI) {
+        self.drag_reshape(p);
+        let Some(drag) = self.reshape.take() else {
+            return;
+        };
+        if self.doc.record_edit(drag.original().clone()) {
+            log::debug!("reshaped annotation {} with the mouse", drag.id());
+        }
+    }
+
+    /// Takes the picked annotation out of the picture; undo brings it back.
+    pub(super) fn delete_selected(&mut self) {
+        let Some(id) = self.selected_annotation() else {
+            return;
+        };
+        if self.doc.remove(id) {
+            self.selected = None;
+            self.stale = true;
+            self.invalidate();
+            log::debug!("deleted annotation {id}");
+        }
+    }
+
+    /// Adds a copy of the picked annotation next to it and picks the copy.
+    pub(super) fn duplicate_selected(&mut self) {
+        let (Some(id), Some(area)) = (self.selected_annotation(), self.selection.rect()) else {
+            return;
+        };
+        let Some(bounds) = self.doc.get(id).map(|a| a.bounds()) else {
+            return;
+        };
+        let offset = (DUPLICATE_OFFSET * self.monitor_of(&area).1).round();
+        let (dx, dy) = duplicate_offset(bounds, offset, area.to_f());
+        if let Some(copy) = self.doc.duplicate(id, dx, dy) {
+            self.selected = Some(copy);
+            self.invalidate();
+            log::debug!("duplicated annotation {id} as {copy}");
+        }
+    }
+
+    /// Starts editing the picked annotation if it is a text.
+    pub(super) fn edit_selected_text(&mut self) {
+        if let Some(id) = self.selected_annotation() {
+            self.edit_text(id);
+        }
+    }
+
     /// Re-evaluates the gesture in progress, e.g. after Shift was pressed or released.
     pub(super) fn refresh_gesture(&mut self) {
         let shift = key_down(VK_SHIFT.0);
+        if self.press == Press::Reshape {
+            self.drag_reshape(self.cursor);
+        }
         if let Some(g) = &mut self.gesture {
             g.update(self.cursor, shift);
             self.invalidate();
@@ -310,6 +420,10 @@ impl Overlay {
 
         let area = self.selection.rect();
         let inside = area.is_some_and(|s| s.contains(p));
+        if let Some((id, anchor)) = self.anchor_hit(p) {
+            self.begin_reshape(id, anchor.index, p);
+            return Step::handled(0);
+        }
         if let Some(id) = self.grabbable_at(p) {
             self.begin_grab(id, p);
             return Step::handled(0);
@@ -321,7 +435,12 @@ impl Overlay {
                 self.press = Press::Selection;
                 self.capture_mouse();
             }
-            (Tool::Text, Some(_)) if inside => self.start_text(p),
+            (Tool::Text, Some(_)) if inside => {
+                match self.annotation_at(p).filter(|id| self.is_text(*id)) {
+                    Some(id) => self.edit_text(id),
+                    None => self.start_text(p),
+                }
+            }
             (tool, Some(area)) if tool.is_drag_tool() && inside => {
                 self.gesture = Some(Gesture::begin(tool, p, area));
                 self.press = Press::Draw;
@@ -331,6 +450,23 @@ impl Overlay {
             _ => self.press = Press::Dead,
         }
         Step::handled(0)
+    }
+
+    /// A double-click acts like two presses; on a text it also starts editing it.
+    pub(super) fn on_double_click(&mut self, p: PointI) -> Step {
+        let step = self.on_button_down(p);
+        if self.press == Press::Move {
+            if let Some(id) = self.selected_annotation().filter(|id| self.is_text(*id)) {
+                self.grab = None;
+                self.press = Press::None;
+                // SAFETY: releasing the capture taken on button down.
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                self.edit_text(id);
+            }
+        }
+        step
     }
 
     pub(super) fn on_mouse_move(&mut self, p: PointI) -> Step {
@@ -348,6 +484,7 @@ impl Overlay {
                 self.invalidate();
             }
             Press::Move => self.drag_annotation(p),
+            Press::Reshape => self.drag_reshape(p),
             Press::Slider(slider) => {
                 let value = self
                     .toolbar_layout()
@@ -394,6 +531,7 @@ impl Overlay {
                 self.finish_gesture();
             }
             Press::Move => self.drop_annotation(p),
+            Press::Reshape => self.drop_reshape(p),
             Press::Button(button) => {
                 let still_over = self
                     .toolbar_layout()

@@ -19,9 +19,10 @@ use anyhow::{bail, Context, Result};
 use textshot_core::annotation::{Annotation, Document, Style, Tool};
 use textshot_core::color::Rgba;
 use textshot_core::config::{CaptureAction, CaptureHotkeys, Config, FontConfig, Pen};
-use textshot_core::geometry::{CursorKind, PointI, RectI};
+use textshot_core::geometry::{CursorKind, PointF, PointI, RectI};
 use textshot_core::hotkey::Modifiers;
 use textshot_core::pick::MoveDrag;
+use textshot_core::reshape::{self, ReshapeDrag};
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap1, ID2D1Image};
@@ -37,11 +38,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetForegroundWindow, LoadCursorW,
-    RegisterClassExW, SetCursor, SetForegroundWindow, ShowWindow, HTCLIENT, IDC_ARROW, IDC_CROSS,
-    IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, SW_SHOW,
-    WM_CHAR, WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP,
-    WM_TIMER, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    RegisterClassExW, SetCursor, SetForegroundWindow, ShowWindow, CS_DBLCLKS, HTCLIENT, IDC_ARROW,
+    IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE,
+    IDC_SIZEWE, SW_SHOW, WM_CHAR, WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::gfx::{Frame, Gfx, Surface};
@@ -106,6 +108,8 @@ struct Overlay {
     selected: Option<u64>,
     /// The annotation being dragged with the mouse.
     grab: Option<MoveDrag>,
+    /// The point of the picked annotation being dragged to change its shape.
+    reshape: Option<ReshapeDrag>,
     hover: Option<Button>,
     flyout_open: bool,
     /// Bounds (overlay coordinates) and UI scale of every monitor.
@@ -256,6 +260,7 @@ fn build(
         press: Press::None,
         selected: None,
         grab: None,
+        reshape: None,
         hover: None,
         flyout_open: false,
         monitors: monitors(origin),
@@ -305,6 +310,8 @@ fn create_window(origin: PointI, size: (i32, i32)) -> Result<HWND> {
         if !CLASS_REGISTERED.with(|r| r.get()) {
             let class = WNDCLASSEXW {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
+                // Double-clicking a text edits it.
+                style: CS_DBLCLKS,
                 lpfnWndProc: Some(wnd_proc),
                 hInstance: hinst,
                 lpszClassName: CLASS_NAME,
@@ -432,8 +439,13 @@ impl Overlay {
             self.applied = 0;
             self.stale = false;
         }
+        let hidden = self.editing_id();
         let items = self.doc.items();
         for a in &items[self.applied.min(items.len())..] {
+            // The text being edited is drawn by the preview instead.
+            if Some(a.id) == hidden {
+                continue;
+            }
             // Blur and pixelate read the picture, which is only possible outside a draw session.
             let baked = self.painter.annot.bake(&self.gfx, &composite, a)?;
             // SAFETY: the draw calls are bracketed by BeginDraw/EndDraw, which also runs when
@@ -493,10 +505,11 @@ impl Overlay {
         let layout = self.toolbar_layout();
         let flyout = layout.as_ref().and_then(|l| self.flyout_layout(l));
         let tooltip = layout.as_ref().and_then(|l| self.tooltip(l));
-        let highlight = self
-            .selected_annotation()
-            .and_then(|id| self.doc.get(id))
-            .map(|a| a.bounds());
+        let selected = self.selected_annotation().and_then(|id| self.doc.get(id));
+        let highlight = selected.map(|a| a.bounds());
+        let handles: Vec<PointF> = selected
+            .map(|a| reshape::anchors(a).iter().map(|h| h.pos).collect())
+            .unwrap_or_default();
         let toolbar = layout.as_ref().map(|layout| ToolbarView {
             layout,
             active: self.effective_tool(),
@@ -524,6 +537,7 @@ impl Overlay {
                 preview: preview.as_ref(),
                 caret,
                 highlight,
+                handles: &handles,
                 toolbar,
                 flyout: flyout_view,
                 tooltip,
@@ -573,6 +587,7 @@ impl Overlay {
                 Step::handled(1)
             }
             WM_LBUTTONDOWN => self.on_button_down(point_from_lparam(lparam)),
+            WM_LBUTTONDBLCLK => self.on_double_click(point_from_lparam(lparam)),
             WM_MOUSEMOVE => self.on_mouse_move(point_from_lparam(lparam)),
             WM_LBUTTONUP => self.on_button_up(point_from_lparam(lparam)),
             WM_MOUSEWHEEL => {
@@ -649,6 +664,18 @@ impl Overlay {
             }
             CaptureAction::Redo => {
                 self.redo();
+                Step::handled(0)
+            }
+            CaptureAction::DeleteAnnotation => {
+                self.delete_selected();
+                Step::handled(0)
+            }
+            CaptureAction::DuplicateAnnotation => {
+                self.duplicate_selected();
+                Step::handled(0)
+            }
+            CaptureAction::EditText => {
+                self.edit_selected_text();
                 Step::handled(0)
             }
             _ if self.selection.rect().is_some() => Step::end(End::Action(action)),
