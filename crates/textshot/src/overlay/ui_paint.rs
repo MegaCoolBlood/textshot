@@ -384,7 +384,7 @@ impl Chrome {
                 match v.area_form {
                     AreaForm::Rectangle => c.frame(4.0, 5.0, 18.0, 16.0),
                     AreaForm::Oval => c.circle(11.0, 10.5, 6.5, false),
-                    AreaForm::Triangle => {
+                    AreaForm::Triangle(_) => {
                         c.polygon(&[(11.0, 4.0), (19.0, 17.0), (3.0, 17.0)], false)?
                     }
                 }

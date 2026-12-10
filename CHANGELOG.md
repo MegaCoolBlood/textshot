@@ -6,6 +6,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- A round handle on the picked shape or text rotates it directly on the canvas. On triangles, drag any of the
+  three vertex handles independently, including on rotated frames, fills, blur and pixelation.
+- Drawings can be dragged or nudged beyond the capture border and picked up again in the dimmed margin or via
+  the list. Export still includes only what is inside the capture.
 - Frames, fills, blur and pixelation can use a rectangle, oval or triangle. The shape button after the text tool
   cycles through them; holding `Ctrl` while drawing a rectangle or oval makes a square or circle.
 - Pick a drawing (including text) and use **Settings > Rotation** to turn it about its center. The wheel adjusts

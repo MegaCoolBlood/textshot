@@ -202,15 +202,6 @@ impl RectF {
         )
     }
 
-    /// Top, bottom right and bottom left vertices of an inscribed isosceles triangle.
-    pub fn triangle(self) -> [PointF; 3] {
-        [
-            PointF::new(self.center().x, self.top),
-            PointF::new(self.right, self.bottom),
-            PointF::new(self.left, self.bottom),
-        ]
-    }
-
     pub fn new(left: f32, top: f32, right: f32, bottom: f32) -> Self {
         Self {
             left: left.min(right),

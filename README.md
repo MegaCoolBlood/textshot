@@ -62,11 +62,15 @@ For a frame, fill, blur or pixelation, click the shape button just after the tex
 or circle. The shape button affects new drawings, not existing ones.
 
 Pick an annotation with the select tool (or `Ctrl` + click when `Ctrl` is not used for a square or circle); drag the square
-handles that appear to reshape it. The list of drawings (toolbar button or `L`) picks a drawing by its row, changes
+handles that appear to reshape it. On a triangle, each handle moves just that vertex; the other two stay put.
+Drag a drawing or use the arrow keys to move it partly or entirely outside the capture. Only the part inside the
+capture is exported. Drag it back from the dimmed margin, or pick it in the list and nudge it back with the arrow keys.
+The list of drawings (toolbar button or `L`) picks a drawing by its row, changes
 its stacking order (buttons, hotkeys or drag a row) and duplicates or deletes it; a double-click on the row of a text
 edits it. The list stays open (or closed) for the next capture, as you left it.
 
-To rotate a shape or text, pick it, open the settings flyout and adjust **Rotation**. The wheel changes the
+To rotate a shape or text, pick it and drag the **round handle** on the short stem above it.
+Alternatively, open the settings flyout and adjust **Rotation**. The wheel over that slider changes the
 angle by 1 degree per notch (`Shift` + wheel: 5 degrees). Rotation affects only the picked drawing; rotating blur
 or pixelation turns the mask, not the screenshot beneath it. The color, font and pen controls still change both
 the picked drawing (where applicable) and the pen. One slider drag is one undo step.

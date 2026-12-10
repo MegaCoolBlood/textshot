@@ -1033,6 +1033,42 @@ fn open_flyout(app: &Instance, overlay: windows::Win32::Foundation::HWND) {
 }
 
 #[test]
+fn triangle_grips_rotate_and_edit_then_move_outside_the_crop_and_back() {
+    let Some(desktop) = desktop() else { return };
+    let app = Instance::start(&desktop, &test_config());
+    let (left, top, _, _) = virtual_screen();
+    let at = |x, y| (left + x, top + y);
+    app.post_command(ID_CAPTURE);
+    let overlay = app.wait_for_overlay(5 * SECOND);
+    app.drag_selection(overlay, at(100, 100), at(399, 279));
+    let button = app.wait_for_rect("form button at ");
+    for _ in 0..2 {
+        app.click(overlay, on_screen(button.center()));
+    }
+    app.wait_for_log("area shape: Triangle");
+    draw_block(&app, overlay, at(160, 175), at(239, 214));
+    app.click(overlay, at(200, 196));
+    app.drag(overlay, at(200, 175), at(160, 165));
+    app.wait_for_log("reshaped annotation 1 with the mouse");
+
+    let stem = (24.0 * button.width() as f32 / 36.0).round() as i32;
+    app.drag(overlay, at(200, 165 - stem), at(225 + stem, 190));
+    app.wait_for_log("restyled annotation 1");
+    app.press_key(overlay, VK_ESCAPE);
+    // Inside the rotated, edited contour; outside the upright contour.
+    app.drag(overlay, at(185, 156), at(45, 156));
+    app.wait_for_log("moved annotation 1 by (-140, 0) with the mouse");
+    app.press_key(overlay, VK_RIGHT);
+    app.wait_for_log("moved annotation 1 by (1, 0) with the keyboard");
+    app.press_key(overlay, VK_ESCAPE);
+    // The entire annotation is now outside the crop; pick it again in the dimmed margin.
+    app.drag(overlay, at(46, 156), at(186, 156));
+    app.wait_for_log("moved annotation 1 by (140, 0) with the mouse");
+    app.press_key(overlay, VK_ESCAPE);
+    app.cancel_overlay(overlay);
+}
+
+#[test]
 fn a_constrained_oval_and_a_rotated_triangle_can_be_grabbed_on_the_canvas() {
     const MK_CONTROL: usize = 0x0008;
     let Some(desktop) = desktop() else { return };

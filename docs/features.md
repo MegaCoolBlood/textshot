@@ -44,8 +44,9 @@ implemented **and** verified in the Rust rewrite. "Improvement" items go beyond 
 - [x] Improvement: redo (`Ctrl+Y`)
 - [x] Improvement: pixelate (mosaic) tool for safe redaction
 - [x] Improvement: rectangle, oval or triangle contours for frames, fills, blur and pixelation; `Ctrl` constrains rectangles to squares and ovals to circles.
-- [x] Improvement: rotate picked shapes and text around their center in the settings flyout; masked effects keep sampling the screenshot in place.
-- [x] Improvement: move drawn annotations afterwards: click/drag with the select tool (`Ctrl` + drag except when drawing squares or circles) or pick one and use the arrow keys (`Shift` = 10 px); the pick is framed, `Esc` drops it, moves stay inside the selection and are undoable (verified end to end with posted mouse and key messages, pixel exact on the clipboard)
+- [x] Improvement: rotate picked shapes and text around their center by dragging the round grip or using the settings flyout; masked effects keep sampling the screenshot in place.
+- [x] Improvement: independently drag any of a triangle's three vertices, including after rotating it; one drag is one undo step.
+- [x] Improvement: move drawn annotations afterwards: click/drag with the select tool (`Ctrl` + drag except when drawing squares or circles) or pick one and use the arrow keys (`Shift` = 10 px); drawings may leave the capture entirely and can be retrieved from the dimmed margin or the list. Moves are undoable; export is cropped to the selection.
 - [x] Improvement: reshape a picked annotation by dragging its square handles: the start/end point of a line or arrow (crosshair cursor, so it differs from moving the selection or the whole drawing; `Shift` = horizontal/vertical), the corners and sides of a rectangle, block, blur, pixelate and free-hand drawing, and the corners of text to resize its font proportionally; one undo step per drag (verified end to end; text resize by posted mouse messages)
 - [x] Improvement: delete (`Delete`) and duplicate (`Ctrl+D`) a picked annotation; both undoable and configurable in the options dialog
 - [x] Improvement: edit a text afterwards (double-click, `Enter` or a click with the text tool); an emptied text is deleted

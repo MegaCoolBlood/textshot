@@ -537,7 +537,7 @@ impl Overlay {
         let hovered = panel.as_ref().and_then(|p| self.hovered_row_bounds(p));
         let layers_view = panel.as_ref().map(|p| self.layers_view(p));
         let selected = self.selected_annotation().and_then(|id| self.doc.get(id));
-        let highlight = selected.map(|a| a.bounds());
+        let rotation_handle = self.rotation_handle();
         let handles: Vec<PointF> = selected
             .map(|a| reshape::anchors(a).iter().map(|h| h.pos).collect())
             .unwrap_or_default();
@@ -569,9 +569,10 @@ impl Overlay {
                 label,
                 preview: preview.as_ref(),
                 caret,
-                highlight,
+                highlight: selected,
                 hovered,
                 handles: &handles,
+                rotation_handle,
                 toolbar,
                 layers: layers_view,
                 flyout: flyout_view,
@@ -682,6 +683,9 @@ impl Overlay {
         let Some(action) = action else {
             return Step::UNHANDLED;
         };
+        if matches!(self.press, Press::Rotate(_)) {
+            self.on_button_up(self.cursor, false);
+        }
         match action {
             CaptureAction::Cancel if self.flyout_open => {
                 self.flyout_open = false;
