@@ -10,7 +10,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
-use super::annot::{caret_position, text_layout};
+use super::annot::{caret_position, text_layout, text_size};
 use super::{key_down, Overlay, Step};
 use crate::win::clipboard;
 
@@ -67,10 +67,13 @@ impl Overlay {
         }
         let text = session.editor.text();
         if !text.trim().is_empty() {
+            let font = self.font_spec();
+            let size = self.text_extent(text, &font);
             let shape = Shape::Text {
                 pos: session.pos,
                 text: text.to_string(),
-                font: self.font_spec(),
+                font,
+                size,
             };
             let style = Style {
                 color: self.font.color,
@@ -79,6 +82,21 @@ impl Overlay {
             self.doc.push(shape, style);
         }
         self.invalidate();
+    }
+
+    /// The size `text` takes in `font`, which is what the user has to aim at to move it.
+    fn text_extent(&self, text: &str, font: &FontSpec) -> (f32, f32) {
+        match text_layout(&self.gfx, text, font).and_then(|layout| text_size(&layout)) {
+            Ok(size) => size,
+            Err(e) => {
+                log::warn!("cannot measure the text, estimating its size: {e:#}");
+                let columns = text.lines().map(|l| l.chars().count()).max().unwrap_or(1);
+                (
+                    font.size * 0.6 * columns.max(1) as f32,
+                    font.size * 1.2 * text.lines().count().max(1) as f32,
+                )
+            }
+        }
     }
 
     fn typed(&mut self) {
@@ -187,6 +205,8 @@ impl Overlay {
                 pos: t.pos,
                 text: text.to_string(),
                 font,
+                // A preview is never picked, so it needs no measured size.
+                size: (0.0, 0.0),
             },
             style: Style {
                 color: self.font.color,

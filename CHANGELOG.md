@@ -3,6 +3,14 @@
 All notable changes are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- Drawn annotations can be moved afterwards. With the select tool (the default) click or drag an annotation to
+  pick it up; `Ctrl` + drag does the same with any tool. A picked annotation gets a frame and moves with the
+  arrow keys (`Shift` = 10 px); `Esc` drops the pick first, then cancels. Moves stay inside the selection, one
+  drag or one run of arrow key presses is one undo step (`Ctrl+Z` / `Ctrl+Y`).
+
 ## [0.1.0] - Unreleased
 
 First version of the Rust rewrite of the AutoIt tool; it has every feature of the original (see

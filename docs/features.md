@@ -43,6 +43,7 @@ implemented **and** verified in the Rust rewrite. "Improvement" items go beyond 
 - [x] Undo (`Ctrl+Z`)
 - [x] Improvement: redo (`Ctrl+Y`)
 - [x] Improvement: pixelate (mosaic) tool for safe redaction
+- [x] Improvement: move drawn annotations afterwards: click/drag with the select tool (`Ctrl` + drag with any tool) or pick one and use the arrow keys (`Shift` = 10 px); the pick is framed, `Esc` drops it, moves stay inside the selection and are undoable (verified end to end with posted mouse and key messages, pixel exact on the clipboard)
 
 ## Output actions
 - [x] Copy image to clipboard (`Ctrl+C`) (verified end to end: a selection on a test window of a known color arrives on the clipboard pixel by pixel, and so does the full-screen hotkey; see the ignored e2e tests)

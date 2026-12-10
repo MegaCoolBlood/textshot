@@ -24,7 +24,8 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     IDWriteTextLayout, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC,
-    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_HIT_TEST_METRICS, DWRITE_TEXT_RANGE,
+    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_HIT_TEST_METRICS, DWRITE_TEXT_METRICS,
+    DWRITE_TEXT_RANGE,
 };
 use windows_numerics::Vector2;
 
@@ -279,7 +280,9 @@ impl Renderer {
                     }
                 }
                 Shape::Free(points) => self.draw_free(gfx, points, width)?,
-                Shape::Text { pos, text, font } => {
+                Shape::Text {
+                    pos, text, font, ..
+                } => {
                     let layout = text_layout(gfx, text, font)?;
                     dc.DrawTextLayout(v2(*pos), &layout, &self.brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
                 }
@@ -386,6 +389,14 @@ pub fn text_layout(gfx: &Gfx, text: &str, font: &FontSpec) -> Result<IDWriteText
         }
         Ok(layout)
     }
+}
+
+/// Width and height of a laid-out text.
+pub fn text_size(layout: &IDWriteTextLayout) -> Result<(f32, f32)> {
+    let mut metrics = DWRITE_TEXT_METRICS::default();
+    // SAFETY: the out parameter is valid for the duration of the call.
+    unsafe { layout.GetMetrics(&mut metrics)? };
+    Ok((metrics.width.max(1.0), metrics.height.max(1.0)))
 }
 
 /// Where the caret at `caret` characters into `text` is: `(x, top, height)` relative to the

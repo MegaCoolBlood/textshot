@@ -5,7 +5,7 @@
 //! clicks reach other programs. Tests that show windows briefly flash the capture overlay and a
 //! tray icon. They skip themselves without an interactive desktop.
 //!
-//! The two tests that read the screenshot back from the clipboard replace the clipboard content
+//! The tests that read the screenshot back from the clipboard replace the clipboard content
 //! and therefore only run on request: `cargo test -p textshot --test end_to_end -- --ignored`.
 
 #![cfg(windows)]
@@ -309,4 +309,126 @@ fn a_selection_is_copied_to_the_clipboard_pixel_exact() {
     assert_eq!((image.width, image.height), (100, 80));
     let wrong = image.rgb.iter().filter(|p| **p != color).count();
     assert_eq!(wrong, 0, "{wrong} pixels differ from {color:?}");
+}
+
+/// Draws a block with the Block tool and switches back to the Select tool, the way a user
+/// presses Tab through the tool list.
+fn draw_block(
+    app: &Instance,
+    overlay: windows::Win32::Foundation::HWND,
+    from: (i32, i32),
+    to: (i32, i32),
+) {
+    for _ in 0..TABS_TO_BLOCK {
+        app.press_key(overlay, VK_TAB);
+    }
+    app.drag(overlay, from, to);
+    for _ in 0..TOOL_COUNT - TABS_TO_BLOCK {
+        app.press_key(overlay, VK_TAB);
+    }
+}
+
+#[test]
+fn a_drawn_annotation_is_moved_with_the_mouse_and_the_arrow_keys() {
+    let Some(desktop) = desktop() else { return };
+    let app = Instance::start(&desktop, &test_config());
+    let (left, top, _, _) = virtual_screen();
+
+    app.post_command(ID_CAPTURE);
+    let overlay = app.wait_for_overlay(5 * SECOND);
+    app.drag_selection(overlay, (left + 100, top + 100), (left + 299, top + 249));
+    draw_block(
+        &app,
+        overlay,
+        (left + 150, top + 150),
+        (left + 179, top + 169),
+    );
+
+    // Grabbed inside the block and dropped 30 px right and 10 px down.
+    app.drag(overlay, (left + 160, top + 160), (left + 190, top + 170));
+    app.wait_for_log("moved annotation 1 by (30, 10) with the mouse");
+
+    // The moved block stays picked, so the arrow keys move it, not the selection.
+    app.press_key(overlay, VK_RIGHT);
+    app.wait_for_log("with the keyboard");
+
+    // The first Esc only drops the pick, the second one cancels the capture.
+    app.press_key(overlay, VK_ESCAPE);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        app.overlay().is_some(),
+        "Esc closed the overlay:\n{}",
+        app.log()
+    );
+    app.cancel_overlay(overlay);
+}
+
+#[test]
+fn a_press_beside_an_annotation_does_not_move_it() {
+    let Some(desktop) = desktop() else { return };
+    let app = Instance::start(&desktop, &test_config());
+    let (left, top, _, _) = virtual_screen();
+
+    app.post_command(ID_CAPTURE);
+    let overlay = app.wait_for_overlay(5 * SECOND);
+    app.drag_selection(overlay, (left + 100, top + 100), (left + 299, top + 249));
+    draw_block(
+        &app,
+        overlay,
+        (left + 150, top + 150),
+        (left + 179, top + 169),
+    );
+
+    // Far from the block: this drags the selection, as before.
+    app.drag(overlay, (left + 250, top + 220), (left + 260, top + 225));
+    app.press_key(overlay, VK_RIGHT);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(app.log_count("moved annotation"), 0, "log:\n{}", app.log());
+    app.cancel_overlay(overlay);
+}
+
+#[test]
+#[ignore = "replaces the clipboard content"]
+fn a_moved_annotation_is_exported_at_its_new_place() {
+    let Some(desktop) = desktop() else { return };
+    let mut cfg = test_config();
+    cfg.hotkeys.capture.screenshot_to_clipboard = "F2".parse().unwrap();
+    let app = Instance::start(&desktop, &cfg);
+
+    let (left, top, _, _) = virtual_screen();
+    let green = (12, 200, 99);
+    let red = (255, 0, 0);
+    let _swatch = Swatch::show((left + 100, top + 100, 300, 200), green);
+    clear_clipboard();
+
+    app.post_command(ID_CAPTURE);
+    let overlay = app.wait_for_overlay(5 * SECOND);
+    // The image is 100x80 pixels; the selection starts at screen (150, 150).
+    app.drag_selection(overlay, (left + 150, top + 150), (left + 249, top + 229));
+    // A 20x20 red block at image (30, 20) ...
+    draw_block(
+        &app,
+        overlay,
+        (left + 180, top + 170),
+        (left + 199, top + 189),
+    );
+    // ... moved by (30, 10).
+    app.drag(overlay, (left + 190, top + 180), (left + 220, top + 190));
+    app.wait_for_log("moved annotation 1 by (30, 10) with the mouse");
+    app.press_key(overlay, 0x71);
+
+    let image = wait_for_clipboard_image(10 * SECOND)
+        .unwrap_or_else(|| panic!("no image on the clipboard:\n{}", app.log()));
+    assert_eq!((image.width, image.height), (100, 80));
+    let block = |x: usize, y: usize| (60..80).contains(&x) && (30..50).contains(&y);
+    let wrong = image
+        .rgb
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| **p != if block(i % 100, i / 100) { red } else { green })
+        .count();
+    assert_eq!(
+        wrong, 0,
+        "{wrong} pixels are not where the block was moved to"
+    );
 }

@@ -4,7 +4,7 @@
 use anyhow::Result;
 use textshot_core::annotation::Annotation;
 use textshot_core::color::Rgba;
-use textshot_core::geometry::{place_label, PointI, RectI};
+use textshot_core::geometry::{place_label, PointI, RectF, RectI};
 use windows::core::w;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
@@ -49,6 +49,8 @@ pub struct Scene<'a> {
     pub preview: Option<&'a Annotation>,
     /// The blinking text cursor: its rectangle and color.
     pub caret: Option<(D2D_RECT_F, Rgba)>,
+    /// The annotation picked for moving: a frame is drawn around it.
+    pub highlight: Option<RectF>,
     pub toolbar: Option<ToolbarView<'a>>,
     pub flyout: Option<FlyoutView<'a>>,
     pub tooltip: Option<Tooltip>,
@@ -63,6 +65,9 @@ pub struct Painter {
 }
 
 const BORDER: i32 = 2;
+/// Distance of the frame around a picked annotation from the annotation.
+const HIGHLIGHT_GAP: i32 = 3;
+const HIGHLIGHT_COLOR: Rgba = Rgba::new(0, 120, 215, 255);
 
 impl Painter {
     pub fn new(gfx: &Gfx, scale: f32) -> Result<Painter> {
@@ -162,6 +167,9 @@ impl Painter {
                     }
                 }
             }
+            if let Some(bounds) = scene.highlight {
+                self.draw_highlight(gfx, bounds);
+            }
             if let Some((text, anchor)) = &scene.label {
                 self.draw_label(gfx, text, *anchor, scene.selection, scene.size)?;
             }
@@ -178,6 +186,34 @@ impl Painter {
                 .draw_tooltip(gfx, &t.text, t.anchor, t.toolbar, bounds, t.scale)?;
         }
         Ok(())
+    }
+
+    /// A white frame with a blue one inside, visible on any background, a few pixels outside of
+    /// `bounds`.
+    fn draw_highlight(&self, gfx: &Gfx, bounds: RectF) {
+        let outer = RectI::new(
+            bounds.left.floor() as i32,
+            bounds.top.floor() as i32,
+            bounds.right.ceil() as i32,
+            bounds.bottom.ceil() as i32,
+        )
+        .inflate(HIGHLIGHT_GAP);
+        self.frame(gfx, outer, Rgba::WHITE);
+        self.frame(gfx, outer.inflate(-1), HIGHLIGHT_COLOR);
+    }
+
+    /// The one pixel wide border of `r`.
+    fn frame(&self, gfx: &Gfx, r: RectI, c: Rgba) {
+        for side in [
+            RectI::new(r.left, r.top, r.right, r.top + 1),
+            RectI::new(r.left, r.bottom - 1, r.right, r.bottom),
+            RectI::new(r.left, r.top + 1, r.left + 1, r.bottom - 1),
+            RectI::new(r.right - 1, r.top + 1, r.right, r.bottom - 1),
+        ] {
+            if !side.is_empty() {
+                self.fill(gfx, rect_i(side), c);
+            }
+        }
     }
 
     fn draw_label(

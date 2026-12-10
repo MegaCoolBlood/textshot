@@ -8,5 +8,6 @@ pub mod config;
 pub mod geometry;
 pub mod hotkey;
 pub mod naming;
+pub mod pick;
 pub mod search;
 pub mod tesseract;
