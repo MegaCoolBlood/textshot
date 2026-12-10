@@ -920,3 +920,132 @@ fn reordering_in_the_list_of_drawings_changes_the_exported_image() {
     assert_eq!(mixed_behind, 0, "the block should be sharp in front");
     assert!(red_pixels > 0, "the block is missing");
 }
+
+/// A slider of the settings flyout in screen coordinates: the middle and the right end of its
+/// track, at the height of the track.
+struct Track {
+    middle: (i32, i32),
+    right: (i32, i32),
+}
+
+/// Waits until the overlay has told where the slider named `slider` (as in the log) is.
+fn slider_track(app: &Instance, slider: &str) -> Track {
+    let t = app.wait_for_rect(&format!("settings slider {slider} at "));
+    Track {
+        middle: on_screen(t.center()),
+        right: on_screen(PointI::new(t.right - 1, t.center().y)),
+    }
+}
+
+/// Opens the settings flyout with a click on its toolbar button.
+fn open_flyout(app: &Instance, overlay: windows::Win32::Foundation::HWND) {
+    let button = app.wait_for_rect("settings button at ");
+    app.click(overlay, on_screen(button.center()));
+}
+
+#[test]
+fn the_sliders_change_the_picked_drawing_in_one_undo_step_per_drag() {
+    let Some(desktop) = desktop() else { return };
+    let app = Instance::start(&desktop, &test_config());
+    let (left, top, _, _) = virtual_screen();
+
+    app.post_command(ID_CAPTURE);
+    let overlay = app.wait_for_overlay(5 * SECOND);
+    app.drag_selection(overlay, (left + 100, top + 100), (left + 299, top + 249));
+    draw_block(
+        &app,
+        overlay,
+        (left + 150, top + 150),
+        (left + 179, top + 169),
+    );
+
+    // Nothing is picked: the slider only sets the pen.
+    open_flyout(&app, overlay);
+    let transparency = slider_track(&app, "Transparency");
+    app.drag(overlay, transparency.middle, transparency.right);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        app.log_count("restyled annotation"),
+        0,
+        "log:\n{}",
+        app.log()
+    );
+
+    // Esc closes the flyout, then the block is picked and the same drag restyles it.
+    app.press_key(overlay, VK_ESCAPE);
+    app.click(overlay, (left + 160, top + 160));
+    open_flyout(&app, overlay);
+    app.drag(overlay, transparency.middle, transparency.right);
+    app.wait_for_log("restyled annotation 1");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        app.log_count("restyled annotation"),
+        1,
+        "the drag is one step:\n{}",
+        app.log()
+    );
+
+    // A block has no pen width, so that slider changes nothing; the wheel on the transparency
+    // slider is a step of its own (the drag left the block at 100 %, so it turns down).
+    let pen_size = slider_track(&app, "PenSize");
+    app.wheel(overlay, pen_size.middle, 3);
+    app.wheel(overlay, transparency.middle, -3);
+    wait_for_log_count(&app, "restyled annotation 1", 2);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        app.log_count("restyled annotation"),
+        2,
+        "log:\n{}",
+        app.log()
+    );
+
+    // Closes the flyout, drops the pick and cancels the capture.
+    app.press_key(overlay, VK_ESCAPE);
+    app.press_key(overlay, VK_ESCAPE);
+    app.cancel_overlay(overlay);
+}
+
+#[test]
+#[ignore = "replaces the clipboard content"]
+fn a_restyled_drawing_is_exported_with_its_new_transparency() {
+    let Some(desktop) = desktop() else { return };
+    let mut cfg = test_config();
+    cfg.hotkeys.capture.screenshot_to_clipboard = "F2".parse().unwrap();
+    let app = Instance::start(&desktop, &cfg);
+
+    let (left, top, _, _) = virtual_screen();
+    let green = (12, 200, 99);
+    let red = (255, 0, 0);
+    let _swatch = Swatch::show((left + 100, top + 100, 300, 200), green);
+
+    // A red block on the green swatch; with `restyle` it is picked and made fully transparent
+    // before the export, so the image is all green.
+    let export = |restyle: bool| {
+        clear_clipboard();
+        app.post_command(ID_CAPTURE);
+        let overlay = app.wait_for_overlay(5 * SECOND);
+        app.drag_selection(overlay, (left + 150, top + 150), (left + 249, top + 229));
+        draw_block(
+            &app,
+            overlay,
+            (left + 172, top + 172),
+            (left + 206, top + 199),
+        );
+        if restyle {
+            app.click(overlay, (left + 190, top + 185));
+            open_flyout(&app, overlay);
+            let transparency = slider_track(&app, "Transparency");
+            app.drag(overlay, transparency.middle, transparency.right);
+            app.wait_for_log("restyled annotation 1");
+            app.press_key(overlay, VK_ESCAPE);
+        }
+        app.press_key(overlay, VK_F2);
+        let image = wait_for_clipboard_image(10 * SECOND)
+            .unwrap_or_else(|| panic!("no image on the clipboard:\n{}", app.log()));
+        assert!(app.overlay_is_gone(5 * SECOND));
+        image.rgb.iter().filter(|p| **p == red).count()
+    };
+
+    assert!(export(false) > 0, "the block is missing");
+    assert_eq!(export(true), 0, "the block is still visible");
+}
