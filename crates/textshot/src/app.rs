@@ -41,7 +41,6 @@ mod options;
 mod outputs;
 
 const CLASS_NAME: PCWSTR = w!("TextShot.MainWindow");
-const MUTEX_NAME: PCWSTR = w!("Local\\TextShot.SingleInstance");
 
 /// Delivers the result of background work (`outputs::JobResult` behind `lParam`).
 const WM_JOB_DONE: u32 = WM_APP + 2;
@@ -528,12 +527,34 @@ impl Drop for InstanceGuard {
     }
 }
 
+/// Names that tell instances apart: the mutex of the single-instance check and the title of
+/// the main window that a second launch looks for.
+struct InstanceNames {
+    mutex: Vec<u16>,
+    title: Vec<u16>,
+}
+
+impl InstanceNames {
+    fn of(paths: &AppPaths) -> InstanceNames {
+        match &paths.instance {
+            Some(id) => InstanceNames {
+                mutex: wide(&format!("Local\\TextShot.SingleInstance.{id}")),
+                title: wide(&format!("TextShot {id}")),
+            },
+            None => InstanceNames {
+                mutex: wide("Local\\TextShot.SingleInstance"),
+                title: wide("TextShot"),
+            },
+        }
+    }
+}
+
 /// `Some` if this is the first instance.
-fn acquire_instance() -> Result<Option<InstanceGuard>> {
+fn acquire_instance(names: &InstanceNames) -> Result<Option<InstanceGuard>> {
     // SAFETY: the name is a valid NUL-terminated string.
     unsafe {
-        let h =
-            CreateMutexW(None, false, MUTEX_NAME).context("cannot create the instance mutex")?;
+        let h = CreateMutexW(None, false, pcwstr(&names.mutex))
+            .context("cannot create the instance mutex")?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let _ = CloseHandle(h);
             return Ok(None);
@@ -543,10 +564,10 @@ fn acquire_instance() -> Result<Option<InstanceGuard>> {
 }
 
 /// Finds the main window of the running instance, waiting briefly while it starts up.
-fn find_running_window() -> Option<HWND> {
+fn find_running_window(names: &InstanceNames) -> Option<HWND> {
     for _ in 0..40 {
-        // SAFETY: plain lookup by class name.
-        if let Ok(h) = unsafe { FindWindowW(CLASS_NAME, PCWSTR::null()) } {
+        // SAFETY: plain lookup by class name and title.
+        if let Ok(h) = unsafe { FindWindowW(CLASS_NAME, pcwstr(&names.title)) } {
             return Some(h);
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -554,7 +575,7 @@ fn find_running_window() -> Option<HWND> {
     None
 }
 
-fn create_main_window(app_ptr: *const App) -> Result<HWND> {
+fn create_main_window(app_ptr: *const App, names: &InstanceNames) -> Result<HWND> {
     // SAFETY: standard window class registration and creation; `app_ptr` outlives the window.
     unsafe {
         let hinst: HINSTANCE = GetModuleHandleW(None)?.into();
@@ -569,11 +590,10 @@ fn create_main_window(app_ptr: *const App) -> Result<HWND> {
         if RegisterClassExW(&class) == 0 {
             bail!("cannot register the main window class");
         }
-        let title = wide("TextShot");
         Ok(CreateWindowExW(
             WS_EX_TOOLWINDOW,
             CLASS_NAME,
-            pcwstr(&title),
+            pcwstr(&names.title),
             WS_POPUP,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -596,8 +616,9 @@ pub struct Launch {
 /// Starts the application, or forwards the request to the instance that is already running.
 pub fn run(paths: AppPaths, launch: Launch) -> Result<()> {
     wic::init_com();
-    let Some(_instance) = acquire_instance()? else {
-        let hwnd = find_running_window()
+    let names = InstanceNames::of(&paths);
+    let Some(_instance) = acquire_instance(&names)? else {
+        let hwnd = find_running_window(&names)
             .ok_or_else(|| anyhow!("another instance is starting but did not appear"))?;
         let m = messages();
         let msg = if launch.quit {
@@ -628,7 +649,7 @@ pub fn run(paths: AppPaths, launch: Launch) -> Result<()> {
         dialog_open: Cell::new(false),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
-    let hwnd = create_main_window(Rc::as_ptr(&app))?;
+    let hwnd = create_main_window(Rc::as_ptr(&app), &names)?;
     app.hwnd.set(hwnd);
 
     tray::add(hwnd)?;
