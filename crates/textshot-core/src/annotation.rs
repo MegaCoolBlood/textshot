@@ -201,10 +201,24 @@ enum Change {
         before: Annotation,
         after: Annotation,
     },
+    /// The annotation moved from the z position `from` to `to` (0 is the back).
+    Reordered {
+        id: u64,
+        from: usize,
+        to: usize,
+    },
 }
 
 fn position(items: &[Annotation], id: u64) -> Option<usize> {
     items.iter().position(|a| a.id == id)
+}
+
+/// Takes the annotation with `id` out of its place and puts it at `to` (clamped to the list).
+fn relocate(items: &mut Vec<Annotation>, id: u64, to: usize) {
+    if let Some(from) = position(items, id) {
+        let annotation = items.remove(from);
+        items.insert(to.min(items.len()), annotation);
+    }
 }
 
 /// Puts `version` in the place of the annotation with the same id.
@@ -229,6 +243,7 @@ impl Change {
                 shift(items, m.id, -m.dx, -m.dy);
             }
             Change::Edited { before, .. } => replace_version(items, before),
+            Change::Reordered { id, from, .. } => relocate(items, *id, *from),
         }
     }
 
@@ -245,6 +260,7 @@ impl Change {
                 shift(items, m.id, m.dx, m.dy);
             }
             Change::Edited { after, .. } => replace_version(items, after),
+            Change::Reordered { id, to, .. } => relocate(items, *id, *to),
         }
     }
 }
@@ -261,9 +277,10 @@ fn shift(items: &mut [Annotation], id: u64, dx: f32, dy: f32) -> bool {
 
 /// The list of committed annotations with undo and redo.
 ///
-/// Every change is its own undo step: adding, duplicating, deleting, moving, and editing the
-/// points or the text of an annotation. Annotations keep their order (and therefore what
-/// covers what) when they are moved or edited, and a deleted one returns to its place on undo.
+/// Every change is its own undo step: adding, duplicating, deleting, moving, reordering, and
+/// editing the points or the text of an annotation. The list is also the z order: the first
+/// annotation is at the back and the last one covers everything else. Annotations keep their
+/// place when they are moved or edited, and a deleted one returns to its place on undo.
 #[derive(Debug, Default)]
 pub struct Document {
     items: Vec<Annotation>,
@@ -380,6 +397,53 @@ impl Document {
 
     fn shift(&mut self, id: u64, dx: f32, dy: f32) -> bool {
         shift(&mut self.items, id, dx, dy)
+    }
+
+    /// The z position of an annotation: 0 is the back, `items().len() - 1` the front.
+    pub fn z_index(&self, id: u64) -> Option<usize> {
+        position(&self.items, id)
+    }
+
+    /// Moves an annotation to the z position `to` (clamped to the list) as one undo step.
+    /// Returns `false` if there is no such annotation or it is there already.
+    pub fn move_to(&mut self, id: u64, to: usize) -> bool {
+        let Some(from) = position(&self.items, id) else {
+            return false;
+        };
+        let to = to.min(self.items.len() - 1);
+        if from == to {
+            return false;
+        }
+        relocate(&mut self.items, id, to);
+        self.undo.push(Change::Reordered { id, from, to });
+        self.redo.clear();
+        true
+    }
+
+    /// One step towards the front.
+    pub fn raise(&mut self, id: u64) -> bool {
+        match self.z_index(id) {
+            Some(z) => self.move_to(id, z + 1),
+            None => false,
+        }
+    }
+
+    /// One step towards the back.
+    pub fn lower(&mut self, id: u64) -> bool {
+        match self.z_index(id) {
+            Some(z) if z > 0 => self.move_to(id, z - 1),
+            _ => false,
+        }
+    }
+
+    /// Above everything else.
+    pub fn to_front(&mut self, id: u64) -> bool {
+        self.move_to(id, usize::MAX)
+    }
+
+    /// Below everything else.
+    pub fn to_back(&mut self, id: u64) -> bool {
+        self.move_to(id, 0)
     }
 
     /// Moves an annotation as one undo step. Returns `false` if nothing moved.
@@ -1092,6 +1156,98 @@ mod tests {
             d.get(copy).map(|x| x.bounds().left),
             Some(d.get(a).map(|x| x.bounds().left).unwrap_or(0.0) + 4.0)
         );
+    }
+
+    #[test]
+    fn raising_and_lowering_move_one_place_and_stop_at_the_ends() {
+        let mut d = Document::new();
+        let (a, b, c) = (
+            d.push(rect_shape(), style()),
+            d.push(rect_shape(), style()),
+            d.push(rect_shape(), style()),
+        );
+        assert!(d.raise(a));
+        assert_eq!(ids(&d), vec![b, a, c]);
+        assert!(d.raise(a));
+        assert_eq!(ids(&d), vec![b, c, a]);
+        assert!(!d.raise(a), "already in front");
+        assert!(d.lower(a));
+        assert_eq!(ids(&d), vec![b, a, c]);
+        assert!(d.lower(a));
+        assert!(!d.lower(a), "already at the back");
+        assert_eq!(ids(&d), vec![a, b, c]);
+        assert!(!d.raise(99) && !d.lower(99) && !d.to_front(99) && !d.to_back(99));
+    }
+
+    #[test]
+    fn front_and_back_jump_over_everything_in_one_step() {
+        let mut d = Document::new();
+        let (a, b, c) = (
+            d.push(rect_shape(), style()),
+            d.push(rect_shape(), style()),
+            d.push(rect_shape(), style()),
+        );
+        assert!(d.to_front(a));
+        assert_eq!(ids(&d), vec![b, c, a]);
+        assert!(d.to_back(c));
+        assert_eq!(ids(&d), vec![c, b, a]);
+        assert!(!d.to_back(c) && !d.to_front(a));
+        assert_eq!(d.z_index(c), Some(0));
+        assert_eq!(d.z_index(a), Some(2));
+        assert_eq!(d.z_index(99), None);
+        assert!(d.undo());
+        assert_eq!(ids(&d), vec![b, c, a]);
+        assert!(d.undo());
+        assert_eq!(ids(&d), vec![a, b, c]);
+    }
+
+    #[test]
+    fn move_to_clamps_and_ignores_a_move_to_the_same_place() {
+        let mut d = Document::new();
+        let (a, b) = (d.push(rect_shape(), style()), d.push(rect_shape(), style()));
+        assert!(!d.move_to(a, 0));
+        assert!(d.move_to(a, 50));
+        assert_eq!(ids(&d), vec![b, a]);
+        assert!(!d.move_to(7, 0));
+        assert!(!Document::new().move_to(1, 0));
+    }
+
+    #[test]
+    fn reordering_is_undone_and_redone_between_other_changes() {
+        let mut d = Document::new();
+        let a = d.push(rect_shape(), style());
+        let b = d.push(rect_shape(), style());
+        let c = d.push(rect_shape(), style());
+        d.to_front(a);
+        d.remove(b);
+        d.translate(c, 5.0, 0.0);
+        d.lower(a);
+        let after = ids(&d);
+        assert_eq!(after, vec![a, c]);
+
+        for _ in 0..4 {
+            assert!(d.undo());
+        }
+        assert_eq!(ids(&d), vec![a, b, c]);
+        while d.undo() {}
+        assert!(d.is_empty());
+        while d.redo() {}
+        assert_eq!(ids(&d), after);
+        assert_eq!(first_rect(&d, c).left, 5.0);
+    }
+
+    #[test]
+    fn a_new_reorder_clears_the_redo_stack_and_a_noop_keeps_it() {
+        let mut d = Document::new();
+        let a = d.push(rect_shape(), style());
+        d.push(rect_shape(), style());
+        d.undo();
+        assert!(d.can_redo());
+        assert!(!d.raise(a), "nothing to raise");
+        assert!(d.can_redo());
+        d.push(rect_shape(), style());
+        assert!(d.to_back(d.items()[1].id));
+        assert!(!d.can_redo());
     }
 
     #[test]
