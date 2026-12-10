@@ -60,12 +60,12 @@ fn page_tag(page: usize) -> u8 {
 }
 
 fn template() -> Template {
-    let mut t = Template::new("TextShot options", 372, 262);
-    t.list(ID_NAV, false, (6, 6, 84, 230));
-    t.label(ID_STATUS, "", (98, 228, 268, 10));
-    t.button(ID_RESTORE, "Restore page defaults", (98, 242, 92, 14));
-    t.default_button(IDOK, "OK", (262, 242, 50, 14));
-    t.button(IDCANCEL, "Cancel", (316, 242, 50, 14));
+    let mut t = Template::new("TextShot options", 372, 301);
+    t.list(ID_NAV, false, (6, 6, 84, 269));
+    t.label(ID_STATUS, "", (98, 267, 268, 10));
+    t.button(ID_RESTORE, "Restore page defaults", (98, 281, 92, 14));
+    t.default_button(IDOK, "OK", (262, 281, 50, 14));
+    t.button(IDCANCEL, "Cancel", (316, 281, 50, 14));
 
     t.set_tag(page_tag(PAGE_GENERAL));
     t.group("Startup", (98, 6, 268, 44));
@@ -120,7 +120,7 @@ fn template() -> Template {
     );
 
     t.set_tag(page_tag(PAGE_CAPTURE));
-    t.group("While capturing", (98, 6, 268, 214));
+    t.group("While capturing", (98, 6, 268, 253));
     for (i, action) in CaptureAction::ALL.iter().enumerate() {
         let y = 18 + 13 * i as i16;
         t.row_label(0, action.label(), (106, y, 120, 12));

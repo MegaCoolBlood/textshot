@@ -35,9 +35,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
     PostMessageW, PostQuitMessage, RegisterClassExW, ShowWindow, TranslateMessage, GWL_EXSTYLE,
     MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOWNA,
-    WM_APP, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 /// Message ids of the application (mirrors `app.rs` and `win/tray.rs`).
@@ -52,10 +52,17 @@ pub const HOTKEY_LAST_SCREENSHOT: usize = 4;
 pub const VK_ESCAPE: usize = 0x1B;
 pub const VK_TAB: usize = 0x09;
 pub const VK_RIGHT: usize = 0x27;
+pub const VK_BACK: usize = 0x08;
+pub const VK_RETURN: usize = 0x0D;
+pub const VK_DELETE: usize = 0x2E;
+pub const VK_F2: usize = 0x71;
+pub const VK_F3: usize = 0x72;
 /// Number of tools Tab cycles through (`Tool::ALL`).
 pub const TOOL_COUNT: usize = 9;
 /// Presses of Tab from the Select tool to the Block tool.
 pub const TABS_TO_BLOCK: usize = 2;
+/// Presses of Tab from the Select tool to the Text tool.
+pub const TABS_TO_TEXT: usize = 8;
 
 /// Generous on purpose: the tests run on machines without a GPU and with debug builds. The real
 /// budgets are measured in `docs/performance.md`.
@@ -199,6 +206,13 @@ pub fn virtual_screen() -> (i32, i32, i32, i32) {
     }
 }
 
+/// The `lparam` of a mouse message for a point in screen coordinates: overlay client
+/// coordinates, which start at the top left of the virtual screen.
+fn client_point(p: (i32, i32)) -> isize {
+    let (left, top, _, _) = virtual_screen();
+    ((p.1 - top) << 16 | ((p.0 - left) & 0xFFFF)) as isize
+}
+
 /// A running `textshot.exe` that is closed (and its files removed) when dropped.
 pub struct Instance {
     pub dir: PathBuf,
@@ -320,13 +334,33 @@ impl Instance {
     /// Drags with the left button from `from` to `to` (screen coordinates), using posted mouse
     /// messages: a drawing, a selection or a picked-up annotation, depending on the tool.
     pub fn drag(&self, overlay: HWND, from: (i32, i32), to: (i32, i32)) {
-        let (left, top, _, _) = virtual_screen();
-        let at = |p: (i32, i32)| ((p.1 - top) << 16 | ((p.0 - left) & 0xFFFF)) as isize;
         let middle = ((from.0 + to.0) / 2, (from.1 + to.1) / 2);
-        post(overlay, WM_LBUTTONDOWN, 1, at(from));
-        post(overlay, WM_MOUSEMOVE, 1, at(middle));
-        post(overlay, WM_MOUSEMOVE, 1, at(to));
-        post(overlay, WM_LBUTTONUP, 0, at(to));
+        post(overlay, WM_LBUTTONDOWN, 1, client_point(from));
+        post(overlay, WM_MOUSEMOVE, 1, client_point(middle));
+        post(overlay, WM_MOUSEMOVE, 1, client_point(to));
+        post(overlay, WM_LBUTTONUP, 0, client_point(to));
+    }
+
+    /// Presses and releases the left button at `at` (screen coordinates).
+    pub fn click(&self, overlay: HWND, at: (i32, i32)) {
+        post(overlay, WM_LBUTTONDOWN, 1, client_point(at));
+        post(overlay, WM_LBUTTONUP, 0, client_point(at));
+    }
+
+    /// A double-click at `at`, as Windows delivers it: down, up, double-click, up.
+    pub fn double_click(&self, overlay: HWND, at: (i32, i32)) {
+        let lparam = client_point(at);
+        post(overlay, WM_LBUTTONDOWN, 1, lparam);
+        post(overlay, WM_LBUTTONUP, 0, lparam);
+        post(overlay, WM_LBUTTONDBLCLK, 1, lparam);
+        post(overlay, WM_LBUTTONUP, 0, lparam);
+    }
+
+    /// Types `text` into a text being edited, one `WM_CHAR` per UTF-16 unit.
+    pub fn type_text(&self, overlay: HWND, text: &str) {
+        for unit in text.encode_utf16() {
+            post(overlay, WM_CHAR, usize::from(unit), 0);
+        }
     }
 
     pub fn right_click(&self, overlay: HWND) {

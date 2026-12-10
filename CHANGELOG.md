@@ -6,10 +6,18 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
-- Drawn annotations can be moved afterwards. With the select tool (the default) click or drag an annotation to
-  pick it up; `Ctrl` + drag does the same with any tool. A picked annotation gets a frame and moves with the
-  arrow keys (`Shift` = 10 px); `Esc` drops the pick first, then cancels. Moves stay inside the selection, one
-  drag or one run of arrow key presses is one undo step (`Ctrl+Z` / `Ctrl+Y`).
+- Drawn annotations can be changed afterwards. With the select tool (the default) click an annotation to pick it
+  up, or press `Ctrl` + drag with any tool. A picked annotation gets a frame and handles:
+  - Drag it to move it, or use the arrow keys (`Shift` = 10 px). `Esc` drops the pick first, then cancels.
+  - Drag a handle to reshape it: the start or end point of a line or arrow (`Shift` = horizontal/vertical),
+    the corners and sides of a rectangle, block, blur, pixelate or free-hand drawing.
+  - `Delete` removes it, `Ctrl+D` adds a copy next to it (the copy is picked).
+  - Texts are edited again with a double-click, `Enter` or a click with the text tool; a text that is emptied
+    is deleted.
+  Everything stays inside the selection, and one drag, one run of arrow key presses or one edit is one undo step
+  (`Ctrl+Z` / `Ctrl+Y`).
+- The options dialog has the three new in-capture actions (delete, duplicate, edit text) and grew taller to
+  show all of them.
 
 ## [0.1.0] - Unreleased
 

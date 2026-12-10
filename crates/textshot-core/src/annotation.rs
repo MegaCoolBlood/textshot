@@ -162,7 +162,7 @@ impl Annotation {
 }
 
 /// The smallest rectangle around `points`, grown by `pad` on every side.
-fn points_bounds(points: &[PointF], pad: f32) -> RectF {
+pub(crate) fn points_bounds(points: &[PointF], pad: f32) -> RectF {
     let first = points.first().copied().unwrap_or_default();
     let (mut l, mut t, mut r, mut b) = (first.x, first.y, first.x, first.y);
     for p in points {
@@ -184,30 +184,91 @@ struct Move {
     nudge: bool,
 }
 
-/// What undo can take back.
+/// One step of the history. Undo reverts it and moves it to the redo stack; redo applies it
+/// again and moves it back.
 #[derive(Debug)]
-enum Undoable {
-    /// An annotation was appended; it is the last one.
-    Added,
+enum Change {
+    /// The annotation was appended.
+    Added(Annotation),
+    /// The annotation was taken out of the list, where it had been at `index`.
+    Removed {
+        index: usize,
+        annotation: Annotation,
+    },
     Moved(Move),
+    /// The annotation was replaced by another version of itself: other points, other text.
+    Edited {
+        before: Annotation,
+        after: Annotation,
+    },
 }
 
-/// What redo can bring back.
-#[derive(Debug)]
-enum Redoable {
-    Removed(Annotation),
-    Moved(Move),
+fn position(items: &[Annotation], id: u64) -> Option<usize> {
+    items.iter().position(|a| a.id == id)
+}
+
+/// Puts `version` in the place of the annotation with the same id.
+fn replace_version(items: &mut [Annotation], version: &Annotation) {
+    if let Some(slot) = items.iter_mut().find(|a| a.id == version.id) {
+        *slot = version.clone();
+    }
+}
+
+impl Change {
+    fn revert(&mut self, items: &mut Vec<Annotation>) {
+        match self {
+            Change::Added(a) => {
+                if let Some(i) = position(items, a.id) {
+                    *a = items.remove(i);
+                }
+            }
+            Change::Removed { index, annotation } => {
+                items.insert((*index).min(items.len()), annotation.clone());
+            }
+            Change::Moved(m) => {
+                shift(items, m.id, -m.dx, -m.dy);
+            }
+            Change::Edited { before, .. } => replace_version(items, before),
+        }
+    }
+
+    fn apply(&mut self, items: &mut Vec<Annotation>) {
+        match self {
+            Change::Added(a) => items.push(a.clone()),
+            Change::Removed { index, annotation } => {
+                if let Some(i) = position(items, annotation.id) {
+                    *index = i;
+                    *annotation = items.remove(i);
+                }
+            }
+            Change::Moved(m) => {
+                shift(items, m.id, m.dx, m.dy);
+            }
+            Change::Edited { after, .. } => replace_version(items, after),
+        }
+    }
+}
+
+fn shift(items: &mut [Annotation], id: u64, dx: f32, dy: f32) -> bool {
+    match items.iter_mut().find(|a| a.id == id) {
+        Some(a) => {
+            a.shape.translate(dx, dy);
+            true
+        }
+        None => false,
+    }
 }
 
 /// The list of committed annotations with undo and redo.
 ///
-/// Adding an annotation and moving one are separate undo steps. Annotations keep their order
-/// (and therefore what covers what) when they are moved.
+/// Every change is its own undo step: adding, duplicating, deleting, moving, and editing the
+/// points or the text of an annotation. Annotations keep their order (and therefore what
+/// covers what) when they are moved or edited, and a deleted one returns to its place on undo.
 #[derive(Debug, Default)]
 pub struct Document {
     items: Vec<Annotation>,
-    undo: Vec<Undoable>,
-    redo: Vec<Redoable>,
+    undo: Vec<Change>,
+    redo: Vec<Change>,
     next_id: u64,
 }
 
@@ -239,22 +300,86 @@ impl Document {
 
     /// Appends an annotation and clears the redo stack. Returns the new id.
     pub fn push(&mut self, shape: Shape, style: Style) -> u64 {
-        self.next_id += 1;
-        let id = self.next_id;
-        self.items.push(Annotation { id, shape, style });
-        self.undo.push(Undoable::Added);
+        let id = self.append(shape, style);
         self.redo.clear();
         id
     }
 
-    fn shift(&mut self, id: u64, dx: f32, dy: f32) -> bool {
+    fn append(&mut self, shape: Shape, style: Style) -> u64 {
+        self.next_id += 1;
+        let annotation = Annotation {
+            id: self.next_id,
+            shape,
+            style,
+        };
+        self.items.push(annotation.clone());
+        self.undo.push(Change::Added(annotation));
+        self.next_id
+    }
+
+    /// Takes an annotation out of the document; undo puts it back where it was.
+    pub fn remove(&mut self, id: u64) -> bool {
+        let Some(index) = position(&self.items, id) else {
+            return false;
+        };
+        let annotation = self.items.remove(index);
+        self.undo.push(Change::Removed { index, annotation });
+        self.redo.clear();
+        true
+    }
+
+    /// Adds a copy of an annotation, moved by `(dx, dy)`, on top of everything. Returns the id
+    /// of the copy.
+    pub fn duplicate(&mut self, id: u64, dx: f32, dy: f32) -> Option<u64> {
+        let original = self.get(id)?;
+        let (mut shape, style) = (original.shape.clone(), original.style);
+        shape.translate(dx, dy);
+        let copy = self.append(shape, style);
+        self.redo.clear();
+        Some(copy)
+    }
+
+    /// Gives an annotation another shape and style as one undo step. Returns `false` if there
+    /// is no such annotation or nothing changes.
+    pub fn replace(&mut self, id: u64, shape: Shape, style: Style) -> bool {
+        let Some(before) = self.get(id).cloned() else {
+            return false;
+        };
+        self.set_shape_live(id, shape);
+        if let Some(a) = self.items.iter_mut().find(|a| a.id == id) {
+            a.style = style;
+        }
+        self.record_edit(before)
+    }
+
+    /// Changes the shape of an annotation without touching the history, for the feedback
+    /// while its points are dragged. [`Document::record_edit`] makes the result one undo step.
+    pub fn set_shape_live(&mut self, id: u64, shape: Shape) -> bool {
         match self.items.iter_mut().find(|a| a.id == id) {
             Some(a) => {
-                a.shape.translate(dx, dy);
+                a.shape = shape;
                 true
             }
             None => false,
         }
+    }
+
+    /// Remembers the difference between `before` and the annotation as it is now as one undo
+    /// step. Returns `false` if nothing differs.
+    pub fn record_edit(&mut self, before: Annotation) -> bool {
+        let Some(after) = self.get(before.id).cloned() else {
+            return false;
+        };
+        if after == before {
+            return false;
+        }
+        self.undo.push(Change::Edited { before, after });
+        self.redo.clear();
+        true
+    }
+
+    fn shift(&mut self, id: u64, dx: f32, dy: f32) -> bool {
+        shift(&mut self.items, id, dx, dy)
     }
 
     /// Moves an annotation as one undo step. Returns `false` if nothing moved.
@@ -274,11 +399,11 @@ impl Document {
         }
         self.redo.clear();
         match self.undo.last_mut() {
-            Some(Undoable::Moved(m)) if m.nudge && m.id == id => {
+            Some(Change::Moved(m)) if m.nudge && m.id == id => {
                 m.dx += dx;
                 m.dy += dy;
             }
-            _ => self.undo.push(Undoable::Moved(Move {
+            _ => self.undo.push(Change::Moved(Move {
                 id,
                 dx,
                 dy,
@@ -298,7 +423,7 @@ impl Document {
     /// [`Document::translate_live`]) as one undo step.
     pub fn record_translation(&mut self, id: u64, dx: f32, dy: f32) {
         if (dx != 0.0 || dy != 0.0) && self.get(id).is_some() {
-            self.undo.push(Undoable::Moved(Move {
+            self.undo.push(Change::Moved(Move {
                 id,
                 dx,
                 dy,
@@ -309,36 +434,21 @@ impl Document {
     }
 
     pub fn undo(&mut self) -> bool {
-        match self.undo.pop() {
-            Some(Undoable::Added) => {
-                if let Some(a) = self.items.pop() {
-                    self.redo.push(Redoable::Removed(a));
-                }
-                true
-            }
-            Some(Undoable::Moved(m)) => {
-                self.shift(m.id, -m.dx, -m.dy);
-                self.redo.push(Redoable::Moved(m));
-                true
-            }
-            None => false,
-        }
+        let Some(mut change) = self.undo.pop() else {
+            return false;
+        };
+        change.revert(&mut self.items);
+        self.redo.push(change);
+        true
     }
 
     pub fn redo(&mut self) -> bool {
-        match self.redo.pop() {
-            Some(Redoable::Removed(a)) => {
-                self.items.push(a);
-                self.undo.push(Undoable::Added);
-                true
-            }
-            Some(Redoable::Moved(m)) => {
-                self.shift(m.id, m.dx, m.dy);
-                self.undo.push(Undoable::Moved(m));
-                true
-            }
-            None => false,
-        }
+        let Some(mut change) = self.redo.pop() else {
+            return false;
+        };
+        change.apply(&mut self.items);
+        self.undo.push(change);
+        true
     }
 
     pub fn clear(&mut self) {
@@ -798,6 +908,190 @@ mod tests {
         d.undo();
         assert_eq!(first_rect(&d, a), RectF::new(0.0, 0.0, 10.0, 10.0));
         assert!(d.can_undo(), "the drawing itself is still there to undo");
+    }
+
+    fn ids(d: &Document) -> Vec<u64> {
+        d.items().iter().map(|x| x.id).collect()
+    }
+
+    fn text_shape(text: &str) -> Shape {
+        Shape::Text {
+            pos: PointF::new(5.0, 5.0),
+            text: text.into(),
+            font: FontSpec::default(),
+            size: (40.0, 20.0),
+        }
+    }
+
+    #[test]
+    fn a_removed_annotation_returns_to_its_place_on_undo() {
+        let mut d = Document::new();
+        let (a, b, c) = (
+            d.push(rect_shape(), style()),
+            d.push(rect_shape(), style()),
+            d.push(rect_shape(), style()),
+        );
+        assert!(d.remove(b));
+        assert_eq!(ids(&d), vec![a, c]);
+        assert!(d.get(b).is_none());
+
+        assert!(d.undo());
+        assert_eq!(ids(&d), vec![a, b, c], "back between its neighbours");
+        assert!(d.redo());
+        assert_eq!(ids(&d), vec![a, c]);
+        assert!(!d.remove(b), "it is gone already");
+    }
+
+    #[test]
+    fn removing_keeps_the_moves_of_the_annotation_in_the_history() {
+        let mut d = Document::new();
+        let a = d.push(rect_shape(), style());
+        d.translate(a, 5.0, 0.0);
+        d.remove(a);
+        assert!(d.is_empty());
+        d.undo();
+        assert_eq!(first_rect(&d, a), RectF::new(5.0, 0.0, 15.0, 10.0));
+        d.undo();
+        assert_eq!(first_rect(&d, a), RectF::new(0.0, 0.0, 10.0, 10.0));
+        d.undo();
+        assert!(d.is_empty());
+        // Redo replays all three steps in order.
+        assert!(d.redo() && d.redo());
+        assert_eq!(first_rect(&d, a), RectF::new(5.0, 0.0, 15.0, 10.0));
+        assert!(d.redo());
+        assert!(d.is_empty());
+        assert!(!d.redo());
+    }
+
+    #[test]
+    fn removing_clears_the_redo_steps() {
+        let mut d = Document::new();
+        let a = d.push(rect_shape(), style());
+        let b = d.push(rect_shape(), style());
+        d.undo();
+        assert!(d.can_redo());
+        d.remove(a);
+        assert!(!d.can_redo());
+        assert!(d.get(b).is_none());
+    }
+
+    #[test]
+    fn a_duplicate_is_a_new_annotation_on_top_and_one_undo_step() {
+        let mut d = Document::new();
+        let a = d.push(
+            rect_shape(),
+            Style {
+                color: Rgba::RED,
+                width: 5.0,
+            },
+        );
+        let b = d.push(rect_shape(), style());
+        let copy = d.duplicate(a, 10.0, 12.0).expect("a exists");
+        assert!(copy > b);
+        assert_eq!(ids(&d), vec![a, b, copy]);
+        assert_eq!(first_rect(&d, copy), RectF::new(10.0, 12.0, 20.0, 22.0));
+        assert_eq!(first_rect(&d, a), RectF::new(0.0, 0.0, 10.0, 10.0));
+        assert_eq!(d.get(copy).map(|x| x.style.width), Some(5.0));
+
+        d.translate(copy, 1.0, 1.0);
+        assert!(d.undo() && d.undo());
+        assert_eq!(ids(&d), vec![a, b]);
+        assert!(d.redo());
+        assert_eq!(first_rect(&d, copy), RectF::new(10.0, 12.0, 20.0, 22.0));
+        assert_eq!(d.duplicate(99, 1.0, 1.0), None);
+    }
+
+    #[test]
+    fn a_duplicate_clears_the_redo_steps() {
+        let mut d = Document::new();
+        let a = d.push(rect_shape(), style());
+        d.translate(a, 1.0, 0.0);
+        d.undo();
+        d.duplicate(a, 5.0, 5.0);
+        assert!(!d.can_redo());
+    }
+
+    #[test]
+    fn replacing_is_one_undoable_step_that_keeps_the_place() {
+        let mut d = Document::new();
+        let a = d.push(text_shape("old"), style());
+        let b = d.push(rect_shape(), style());
+        let wider = Style {
+            color: Rgba::RED,
+            width: 9.0,
+        };
+        assert!(d.replace(a, text_shape("new text"), wider));
+        assert_eq!(ids(&d), vec![a, b]);
+        assert_eq!(d.get(a).map(|x| &x.shape), Some(&text_shape("new text")));
+        assert_eq!(d.get(a).map(|x| x.style), Some(wider));
+
+        assert!(d.undo());
+        assert_eq!(d.get(a).map(|x| &x.shape), Some(&text_shape("old")));
+        assert_eq!(d.get(a).map(|x| x.style), Some(style()));
+        assert!(d.redo());
+        assert_eq!(d.get(a).map(|x| &x.shape), Some(&text_shape("new text")));
+    }
+
+    #[test]
+    fn replacing_with_the_same_or_for_a_missing_annotation_changes_nothing() {
+        let mut d = Document::new();
+        let a = d.push(text_shape("same"), style());
+        assert!(!d.replace(a, text_shape("same"), style()));
+        assert!(!d.replace(99, text_shape("x"), style()));
+        assert!(d.undo(), "only the drawing is in the history");
+        assert!(!d.can_undo());
+    }
+
+    #[test]
+    fn a_live_reshape_is_recorded_as_one_step() {
+        let mut d = Document::new();
+        let a = d.push(rect_shape(), style());
+        let before = d.get(a).cloned().expect("a exists");
+        assert!(d.set_shape_live(a, Shape::Rect(RectF::new(0.0, 0.0, 20.0, 10.0))));
+        assert!(d.set_shape_live(a, Shape::Rect(RectF::new(0.0, 0.0, 30.0, 40.0))));
+        assert!(!d.set_shape_live(99, rect_shape()));
+        assert!(d.record_edit(before.clone()));
+        assert_eq!(first_rect(&d, a), RectF::new(0.0, 0.0, 30.0, 40.0));
+
+        d.undo();
+        assert_eq!(first_rect(&d, a), RectF::new(0.0, 0.0, 10.0, 10.0));
+        assert!(d.can_undo(), "the drawing itself is still there to undo");
+        d.redo();
+        assert_eq!(first_rect(&d, a), RectF::new(0.0, 0.0, 30.0, 40.0));
+
+        // Dragging back to the start is not a change.
+        d.set_shape_live(a, rect_shape());
+        let unchanged = d.get(a).cloned().expect("a exists");
+        assert!(!d.record_edit(unchanged));
+        assert!(!d.record_edit(Annotation { id: 99, ..before }));
+    }
+
+    #[test]
+    fn deleting_duplicating_and_editing_undo_in_reverse_order() {
+        let mut d = Document::new();
+        let a = d.push(text_shape("hi"), style());
+        let b = d.push(rect_shape(), style());
+        d.replace(a, text_shape("hello"), style());
+        let copy = d.duplicate(a, 3.0, 3.0).expect("a exists");
+        d.remove(b);
+        d.translate(copy, 1.0, 0.0);
+        let after = ids(&d);
+        assert_eq!(after, vec![a, copy]);
+
+        for _ in 0..4 {
+            assert!(d.undo());
+        }
+        assert_eq!(ids(&d), vec![a, b]);
+        assert_eq!(d.get(a).map(|x| &x.shape), Some(&text_shape("hi")));
+        while d.undo() {}
+        assert!(d.is_empty());
+        while d.redo() {}
+        assert_eq!(ids(&d), after);
+        assert_eq!(d.get(a).map(|x| &x.shape), Some(&text_shape("hello")));
+        assert_eq!(
+            d.get(copy).map(|x| x.bounds().left),
+            Some(d.get(a).map(|x| x.bounds().left).unwrap_or(0.0) + 4.0)
+        );
     }
 
     #[test]
