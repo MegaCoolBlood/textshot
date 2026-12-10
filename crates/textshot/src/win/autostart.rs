@@ -5,8 +5,8 @@ use std::path::Path;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
-    HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 
 const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
@@ -23,23 +23,48 @@ impl Drop for Key {
     }
 }
 
-fn open(access: windows::Win32::System::Registry::REG_SAM_FLAGS) -> Result<Key> {
+/// Opens `path`. A missing key is created when `create` is set (the `Run` key does not exist in
+/// every fresh user profile) and reported as `None` otherwise.
+fn open(
+    path: PCWSTR,
+    access: windows::Win32::System::Registry::REG_SAM_FLAGS,
+    create: bool,
+) -> Result<Option<Key>> {
     let mut key = HKEY::default();
     // SAFETY: `key` receives the opened handle.
-    let status = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, None, access, &mut key) };
+    let status = unsafe {
+        if create {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                path,
+                None,
+                PCWSTR::null(),
+                REG_OPTION_NON_VOLATILE,
+                access,
+                None,
+                &mut key,
+                None,
+            )
+        } else {
+            RegOpenKeyExW(HKEY_CURRENT_USER, path, None, access, &mut key)
+        }
+    };
+    if status == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
     if status != ERROR_SUCCESS {
         bail!("cannot open the Run registry key ({})", status.0);
     }
-    Ok(Key(key))
+    Ok(Some(Key(key)))
 }
 
 /// The command stored for TextShot, if any.
 pub fn registered_command() -> Option<String> {
-    read(VALUE_NAME)
+    read(RUN_KEY, VALUE_NAME)
 }
 
-fn read(name: PCWSTR) -> Option<String> {
-    let key = open(KEY_QUERY_VALUE).ok()?;
+fn read(path: PCWSTR, name: PCWSTR) -> Option<String> {
+    let key = open(path, KEY_QUERY_VALUE, false).ok()??;
     let mut size = 0u32;
     // SAFETY: the first call only queries the size, the second fills a buffer of that size.
     unsafe {
@@ -74,11 +99,14 @@ pub fn is_enabled_for(exe: &Path) -> bool {
 
 /// Adds or removes the start-with-Windows entry.
 pub fn set(enabled: bool, exe: &Path) -> Result<()> {
-    write(VALUE_NAME, enabled, exe)
+    write(RUN_KEY, VALUE_NAME, enabled, exe)
 }
 
-fn write(name: PCWSTR, enabled: bool, exe: &Path) -> Result<()> {
-    let key = open(KEY_SET_VALUE)?;
+fn write(path: PCWSTR, name: PCWSTR, enabled: bool, exe: &Path) -> Result<()> {
+    // Without the key there is no entry to remove.
+    let Some(key) = open(path, KEY_SET_VALUE, enabled)? else {
+        return Ok(());
+    };
     // SAFETY: the buffers outlive the calls.
     unsafe {
         if enabled {
@@ -102,32 +130,60 @@ fn write(name: PCWSTR, enabled: bool, exe: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::System::Registry::RegDeleteKeyW;
 
-    /// A value that is never the real entry, removed again even when the test fails.
-    struct TestEntry;
-
+    /// Where the tests write: never the real `Run` key, and a key that does not exist yet, like
+    /// `Run` in a fresh user profile.
+    const TEST_PARENT: PCWSTR = w!(r"Software\TextShot.UnitTest");
+    const TEST_KEY: PCWSTR = w!(r"Software\TextShot.UnitTest\Run");
     const TEST_VALUE: PCWSTR = w!("TextShot.UnitTest");
 
-    impl Drop for TestEntry {
+    /// Removes the test keys again, even when the test fails.
+    struct TestKeys;
+
+    impl TestKeys {
+        fn new() -> TestKeys {
+            let keys = TestKeys;
+            keys.remove();
+            keys
+        }
+
+        fn remove(&self) {
+            // SAFETY: plain registry calls with constant key names.
+            unsafe {
+                let _ = RegDeleteKeyW(HKEY_CURRENT_USER, TEST_KEY);
+                let _ = RegDeleteKeyW(HKEY_CURRENT_USER, TEST_PARENT);
+            }
+        }
+    }
+
+    impl Drop for TestKeys {
         fn drop(&mut self) {
-            let _ = write(TEST_VALUE, false, Path::new(""));
+            self.remove();
         }
     }
 
     #[test]
     fn the_entry_holds_the_quoted_path_and_can_be_removed() {
-        let _cleanup = TestEntry;
+        let _cleanup = TestKeys::new();
         let exe = Path::new(r"C:\Program Files\TextShot\textshot.exe");
-        assert_eq!(read(TEST_VALUE), None);
+        assert_eq!(read(TEST_KEY, TEST_VALUE), None);
 
-        write(TEST_VALUE, true, exe).unwrap();
+        write(TEST_KEY, TEST_VALUE, true, exe).unwrap();
         assert_eq!(
-            read(TEST_VALUE).as_deref(),
+            read(TEST_KEY, TEST_VALUE).as_deref(),
             Some(r#""C:\Program Files\TextShot\textshot.exe""#)
         );
 
-        write(TEST_VALUE, false, exe).unwrap();
-        assert_eq!(read(TEST_VALUE), None);
-        write(TEST_VALUE, false, exe).unwrap();
+        write(TEST_KEY, TEST_VALUE, false, exe).unwrap();
+        assert_eq!(read(TEST_KEY, TEST_VALUE), None);
+        write(TEST_KEY, TEST_VALUE, false, exe).unwrap();
+    }
+
+    #[test]
+    fn removing_the_entry_needs_no_key() {
+        let _cleanup = TestKeys::new();
+        write(TEST_KEY, TEST_VALUE, false, Path::new("")).unwrap();
+        assert_eq!(read(TEST_KEY, TEST_VALUE), None);
     }
 }

@@ -45,7 +45,7 @@ implemented **and** verified in the Rust rewrite. "Improvement" items go beyond 
 - [x] Improvement: pixelate (mosaic) tool for safe redaction
 
 ## Output actions
-- [x] Copy image to clipboard (`Ctrl+C`)
+- [x] Copy image to clipboard (`Ctrl+C`) (verified end to end: a selection on a test window of a known color arrives on the clipboard pixel by pixel, and so does the full-screen hotkey; see the ignored e2e tests)
 - [x] Save image (`Ctrl+S`): dialog, `ScreenShot_NN` numbering, remembers folder and extension, jpg/bmp/gif/png/tif,
       reveals the file in Explorer (reuses an already open window of that folder)
 - [ ] Original quirk: saving also OCRs the image into the clipboard -> option `save.copy_ocr_text` (default off; implemented, not yet verified)

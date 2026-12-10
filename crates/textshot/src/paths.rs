@@ -8,6 +8,21 @@ pub struct AppPaths {
     pub exe_dir: PathBuf,
     pub config_dir: PathBuf,
     pub temp_dir: PathBuf,
+    /// Set when `--config-dir` was given: such an instance is separate from the regular one, so
+    /// a test or portable copy neither blocks nor controls the user's running TextShot.
+    pub instance: Option<String>,
+}
+
+/// Stable name of the instance that uses `dir` (FNV-1a over the case-folded absolute path).
+fn instance_id(dir: &Path) -> String {
+    let absolute = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let text = absolute.to_string_lossy().to_lowercase().replace('/', "\\");
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.trim_end_matches('\\').bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
 }
 
 impl AppPaths {
@@ -30,6 +45,7 @@ impl AppPaths {
             exe_dir,
             config_dir,
             temp_dir: std::env::temp_dir().join("TextShot"),
+            instance: override_dir.map(instance_id),
         }
     }
 
@@ -81,5 +97,27 @@ impl AppPaths {
         if let Err(e) = result {
             log::error!("cannot save {}: {e}", self.config_file().display());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instances_are_named_after_their_config_dir() {
+        let a = instance_id(Path::new(r"C:\Temp\One"));
+        assert_eq!(a, instance_id(Path::new(r"c:\temp\one\")));
+        assert_eq!(a, instance_id(Path::new("C:/Temp/One")));
+        assert_ne!(a, instance_id(Path::new(r"C:\Temp\Two")));
+        assert_eq!(a.len(), 16);
+    }
+
+    #[test]
+    fn only_an_explicit_config_dir_makes_a_separate_instance() {
+        assert!(AppPaths::resolve(None).instance.is_none());
+        assert!(AppPaths::resolve(Some(Path::new(r"C:\Temp\One")))
+            .instance
+            .is_some());
     }
 }
