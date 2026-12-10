@@ -175,6 +175,78 @@ impl Annotation {
     }
 }
 
+/// One property of the pen or the font, applied to an annotation that was drawn earlier.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Restyle {
+    /// A new color, alpha included.
+    Color(Rgba),
+    /// A new alpha; the color keeps its red, green and blue.
+    Alpha(u8),
+    /// A new pen width.
+    Width(f32),
+    BlurRadius(f32),
+    /// A new size of the cells of a pixelate.
+    PixelateBlock(f32),
+    /// A new font and text color; `size` is the size of the text laid out in that font, which
+    /// only the renderer can measure.
+    Font {
+        font: FontSpec,
+        color: Rgba,
+        size: (f32, f32),
+    },
+}
+
+impl Annotation {
+    /// The color the annotation is drawn in; blur and pixelate have none.
+    pub fn color(&self) -> Option<Rgba> {
+        match self.shape {
+            Shape::Blur { .. } | Shape::Pixelate { .. } => None,
+            _ => Some(self.style.color),
+        }
+    }
+
+    /// The pen width, for the shapes that are drawn with a pen.
+    pub fn stroke_width(&self) -> Option<f32> {
+        match self.shape {
+            Shape::Rect(_) | Shape::Line { .. } | Shape::Arrow { .. } | Shape::Free(_) => {
+                Some(self.style.width)
+            }
+            _ => None,
+        }
+    }
+
+    /// The annotation with `change` applied, or `None` if the change means nothing for this
+    /// kind of annotation (a pen width for a block, a font for a rectangle).
+    pub fn restyled(&self, change: &Restyle) -> Option<Annotation> {
+        let mut a = self.clone();
+        match (change, &mut a.shape) {
+            (Restyle::Color(color), _) if self.color().is_some() => a.style.color = *color,
+            (Restyle::Alpha(alpha), _) if self.color().is_some() => {
+                a.style.color = a.style.color.with_alpha(*alpha);
+            }
+            (Restyle::Width(width), _) if self.stroke_width().is_some() => {
+                a.style.width = *width;
+            }
+            (Restyle::BlurRadius(r), Shape::Blur { radius, .. }) => *radius = *r,
+            (Restyle::PixelateBlock(b), Shape::Pixelate { block, .. }) => *block = *b,
+            (
+                Restyle::Font { font, color, size },
+                Shape::Text {
+                    font: old_font,
+                    size: old_size,
+                    ..
+                },
+            ) => {
+                *old_font = font.clone();
+                *old_size = *size;
+                a.style.color = *color;
+            }
+            _ => return None,
+        }
+        Some(a)
+    }
+}
+
 /// The smallest rectangle around `points`, grown by `pad` on every side.
 pub(crate) fn points_bounds(points: &[PointF], pad: f32) -> RectF {
     let first = points.first().copied().unwrap_or_default();
@@ -407,6 +479,31 @@ impl Document {
         self.undo.push(Change::Edited { before, after });
         self.redo.clear();
         true
+    }
+
+    /// Applies a style change without touching the history, for the feedback while a slider is
+    /// dragged; [`Document::record_edit`] makes the result one undo step. Returns `false` if
+    /// the change means nothing for that annotation.
+    pub fn restyle_live(&mut self, id: u64, change: &Restyle) -> bool {
+        let Some(slot) = self.items.iter_mut().find(|a| a.id == id) else {
+            return false;
+        };
+        match slot.restyled(change) {
+            Some(changed) => {
+                *slot = changed;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Applies a style change as one undo step. Returns `false` if the change means nothing
+    /// for that annotation or does not change it.
+    pub fn restyle(&mut self, id: u64, change: &Restyle) -> bool {
+        let Some(before) = self.get(id).cloned() else {
+            return false;
+        };
+        self.restyle_live(id, change) && self.record_edit(before)
     }
 
     fn shift(&mut self, id: u64, dx: f32, dy: f32) -> bool {
@@ -1142,6 +1239,176 @@ mod tests {
         let unchanged = d.get(a).cloned().expect("a exists");
         assert!(!d.record_edit(unchanged));
         assert!(!d.record_edit(Annotation { id: 99, ..before }));
+    }
+
+    fn all_shapes() -> Vec<Shape> {
+        let r = RectF::new(0.0, 0.0, 10.0, 10.0);
+        let (a, b) = (PointF::new(0.0, 0.0), PointF::new(9.0, 4.0));
+        vec![
+            Shape::Rect(r),
+            Shape::Block(r),
+            Shape::Blur {
+                rect: r,
+                radius: 10.0,
+            },
+            Shape::Pixelate {
+                rect: r,
+                block: 10.0,
+            },
+            Shape::Line { a, b },
+            Shape::Arrow { a, b },
+            Shape::Free(vec![a, b]),
+            text_shape("hi"),
+        ]
+    }
+
+    #[test]
+    fn a_change_applies_only_to_the_shapes_it_means_something_for() {
+        let green = Rgba::new(0, 255, 0, 255);
+        let applies = |change: &Restyle| -> Vec<Tool> {
+            all_shapes()
+                .into_iter()
+                .map(|shape| Annotation {
+                    id: 1,
+                    shape,
+                    style: style(),
+                })
+                .filter(|a| a.restyled(change).is_some())
+                .map(|a| a.shape.tool())
+                .collect()
+        };
+        let no_blur_or_pixelate = vec![
+            Tool::Rect,
+            Tool::Block,
+            Tool::Line,
+            Tool::Arrow,
+            Tool::Free,
+            Tool::Text,
+        ];
+        assert_eq!(applies(&Restyle::Color(green)), no_blur_or_pixelate);
+        assert_eq!(applies(&Restyle::Alpha(10)), no_blur_or_pixelate);
+        assert_eq!(
+            applies(&Restyle::Width(7.0)),
+            vec![Tool::Rect, Tool::Line, Tool::Arrow, Tool::Free]
+        );
+        assert_eq!(applies(&Restyle::BlurRadius(3.0)), vec![Tool::Blur]);
+        assert_eq!(applies(&Restyle::PixelateBlock(3.0)), vec![Tool::Pixelate]);
+        let font = Restyle::Font {
+            font: FontSpec::default(),
+            color: green,
+            size: (1.0, 1.0),
+        };
+        assert_eq!(applies(&font), vec![Tool::Text]);
+    }
+
+    #[test]
+    fn restyling_changes_the_look_and_nothing_else() {
+        let a = Annotation {
+            id: 4,
+            shape: Shape::Line {
+                a: PointF::new(1.0, 2.0),
+                b: PointF::new(30.0, 40.0),
+            },
+            style: Style {
+                color: Rgba::new(10, 20, 30, 255),
+                width: 2.0,
+            },
+        };
+        let wider = a
+            .restyled(&Restyle::Width(9.0))
+            .expect("a line has a width");
+        assert_eq!((wider.id, &wider.shape), (4, &a.shape));
+        assert_eq!(wider.style.width, 9.0);
+        assert_eq!(wider.style.color, a.style.color);
+
+        let faint = a.restyled(&Restyle::Alpha(64)).expect("a line has a color");
+        assert_eq!(faint.style.color, Rgba::new(10, 20, 30, 64));
+        assert_eq!(faint.style.width, 2.0);
+
+        let green = Rgba::new(0, 255, 0, 128);
+        let recolored = a
+            .restyled(&Restyle::Color(green))
+            .expect("a line has a color");
+        assert_eq!(recolored.style.color, green);
+    }
+
+    #[test]
+    fn a_font_change_replaces_font_color_and_measured_size_but_keeps_text_and_place() {
+        let a = Annotation {
+            id: 1,
+            shape: text_shape("keep me"),
+            style: style(),
+        };
+        let font = FontSpec {
+            family: "Consolas".into(),
+            size: 30.0,
+            weight: 700,
+            italic: true,
+            ..FontSpec::default()
+        };
+        let color = Rgba::new(1, 2, 3, 200);
+        let b = a
+            .restyled(&Restyle::Font {
+                font: font.clone(),
+                color,
+                size: (123.0, 45.0),
+            })
+            .expect("a text has a font");
+        let Shape::Text {
+            pos,
+            text,
+            font: new_font,
+            size,
+        } = &b.shape
+        else {
+            panic!("still a text");
+        };
+        assert_eq!(
+            (*pos, text.as_str(), new_font, *size),
+            (PointF::new(5.0, 5.0), "keep me", &font, (123.0, 45.0))
+        );
+        assert_eq!(b.style.color, color);
+        assert_eq!(b.bounds(), RectF::new(5.0, 5.0, 128.0, 50.0));
+    }
+
+    #[test]
+    fn a_restyle_is_one_undoable_step_and_a_no_op_leaves_no_step() {
+        let mut d = Document::new();
+        let a = d.push(rect_shape(), style());
+        let green = Rgba::new(0, 255, 0, 255);
+
+        assert!(d.restyle(a, &Restyle::Color(green)));
+        assert_eq!(d.get(a).map(|x| x.style.color), Some(green));
+        assert!(!d.restyle(a, &Restyle::Color(green)), "same color");
+        assert!(!d.restyle(a, &Restyle::BlurRadius(5.0)), "not a blur");
+        assert!(!d.restyle(99, &Restyle::Width(5.0)), "no such annotation");
+
+        assert!(d.undo());
+        assert_eq!(d.get(a).map(|x| x.style.color), Some(Rgba::RED));
+        assert!(d.redo());
+        assert_eq!(d.get(a).map(|x| x.style.color), Some(green));
+        assert!(d.undo() && d.undo(), "the restyle and the drawing");
+        assert!(!d.can_undo());
+    }
+
+    #[test]
+    fn a_live_restyle_is_recorded_as_one_step_and_keeps_the_stacking_order() {
+        let mut d = Document::new();
+        let a = d.push(rect_shape(), style());
+        let b = d.push(rect_shape(), style());
+        let before = d.get(a).cloned().expect("a exists");
+        for width in [3.0, 5.0, 8.0] {
+            assert!(d.restyle_live(a, &Restyle::Width(width)));
+        }
+        assert!(!d.restyle_live(a, &Restyle::BlurRadius(1.0)));
+        assert!(d.record_edit(before));
+        assert_eq!(ids(&d), vec![a, b]);
+        assert_eq!(d.get(a).map(|x| x.style.width), Some(8.0));
+
+        d.undo();
+        assert_eq!(d.get(a).map(|x| x.style.width), Some(2.0));
+        d.redo();
+        assert_eq!(d.get(a).map(|x| x.style.width), Some(8.0));
     }
 
     #[test]

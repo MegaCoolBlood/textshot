@@ -1,5 +1,6 @@
 //! Application settings (TOML) and import of the legacy AutoIt `settings.ini`.
 
+use crate::annotation::FontSpec;
 use crate::color::Rgba;
 use crate::hotkey::{self, Hotkey, Modifiers};
 use crate::naming::ImageFormat;
@@ -104,6 +105,34 @@ impl Default for FontConfig {
             underline: false,
             strikeout: false,
             color: Rgba::RED,
+        }
+    }
+}
+
+impl FontConfig {
+    /// The configuration for a font that is already drawn, with the text color `color`.
+    pub fn from_spec(spec: &FontSpec, color: Rgba) -> Self {
+        Self {
+            name: spec.family.clone(),
+            size: spec.size,
+            weight: spec.weight,
+            italic: spec.italic,
+            underline: spec.underline,
+            strikeout: spec.strikeout,
+            color,
+        }
+    }
+}
+
+impl From<&FontConfig> for FontSpec {
+    fn from(font: &FontConfig) -> Self {
+        Self {
+            family: font.name.clone(),
+            size: font.size,
+            weight: font.weight,
+            italic: font.italic,
+            underline: font.underline,
+            strikeout: font.strikeout,
         }
     }
 }
@@ -861,6 +890,26 @@ mod tests {
             Some(CaptureAction::SendToBack)
         );
         assert_eq!(k.action_for(hotkey::VK_END, Modifiers::NONE), None);
+    }
+
+    #[test]
+    fn a_font_spec_and_a_font_config_convert_into_each_other() {
+        let config = FontConfig {
+            name: "Consolas".into(),
+            size: 31.0,
+            weight: 700,
+            italic: true,
+            underline: true,
+            strikeout: true,
+            color: Rgba::new(1, 2, 3, 4),
+        };
+        let spec = FontSpec::from(&config);
+        assert_eq!(
+            (spec.family.as_str(), spec.size, spec.weight),
+            ("Consolas", 31.0, 700)
+        );
+        assert!(spec.italic && spec.underline && spec.strikeout);
+        assert_eq!(FontConfig::from_spec(&spec, config.color), config);
     }
 
     #[test]
