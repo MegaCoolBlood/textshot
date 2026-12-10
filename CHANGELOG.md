@@ -20,6 +20,14 @@ First version of the Rust rewrite of the AutoIt tool; it has every feature of th
 - Options dialog with hotkey recording, autostart, OCR options; settings in `config.toml`, import of the legacy
   `settings.ini`, portable mode via `portable.flag`
 - `scripts/package.ps1` builds the portable zip
+- `--config-dir <dir>` runs a separate instance (own tray icon, hotkeys and log) next to a regular one
+- End-to-end tests that start the real `textshot.exe` and drive it with window messages
+  (`cargo test -p textshot --test end_to_end`)
+
+### Fixed
+- A crash (`STATUS_ACCESS_VIOLATION`) when the Windows OCR was used repeatedly, for example by pressing `Ctrl+T`
+  several times or by opening the options dialog (language list): every call ran on a new short-lived COM apartment
+  and the next call used a factory of the destroyed one. The apartment now stays alive for the whole process.
 
 ### Performance
 - The screenshot is captured with DXGI desktop duplication and stays on the GPU: capture 19-34 ms instead of

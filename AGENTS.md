@@ -90,6 +90,12 @@ Run all four before every merge into `dev`. CI (`.github/workflows/ci.yml`) runs
   a real desktop; it returns early when desktop duplication is unavailable (for example without a GPU). Do not
   send keystrokes or clicks to other applications in tests or manual checks; post messages to our own windows.
 - `dev` is where integration testing happens; do not merge to `main` with failing or skipped checks.
+- End-to-end tests live in `crates/textshot/tests/end_to_end.rs` (helpers in `tests/common/mod.rs`). They start the
+  real exe with its own `--config-dir` (that makes it a separate instance, so it never touches the user's running
+  TextShot) and a test-only set of global hotkeys, and drive it with posted window messages. A test that shows
+  windows takes the `desktop()` guard (runs one at a time, skips without an interactive desktop). Tests that replace
+  the clipboard are `#[ignore]`d and run with `-- --ignored`. New user-visible behavior gets an e2e test when it can
+  be observed through windows, the log, the clipboard or the exit code.
 
 ## Things that must never be committed
 

@@ -89,12 +89,23 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+`cargo test --workspace` includes the end-to-end tests (`crates/textshot/tests/end_to_end.rs`). They start the real
+`textshot.exe` with a temporary `--config-dir`, so they run next to your own TextShot and only post messages to the
+windows of the test instance (no keys or clicks go to other programs). While they run, the capture overlay and a
+tray icon flash briefly; without an interactive desktop they skip themselves. Two tests read the screenshot back from
+the clipboard, which replaces its content; they only run on request:
+
+```powershell
+cargo test -p textshot --test end_to_end -- --ignored
+```
+
 ## Command line
 
 ```powershell
 textshot.exe                       # start (or reuse) the tray application
 textshot.exe --capture             # start a capture in the running instance
 textshot.exe --quit                # close the running instance
+textshot.exe --config-dir D        # separate instance with config.toml and the log in directory D
 textshot.exe ocr shot.png          # print the text of an image file
 textshot.exe ocr shot.png --engine tesseract --lang deu+eng --psm 6
 textshot.exe ocr --list-languages  # languages of the configured OCR engine
