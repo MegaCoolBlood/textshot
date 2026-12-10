@@ -74,18 +74,20 @@ impl Overlay {
     /// Applies `change` to the picked drawing without a history entry. The changes of a slider
     /// drag are one undo step, which [`Overlay::finish_restyle`] records.
     pub(super) fn restyle_picked(&mut self, change: &Restyle) {
-        let Some(before) = self.picked().cloned() else {
+        let Some(id) = self.selected_annotation() else {
             return;
         };
         if self
             .restyling
             .as_ref()
-            .is_some_and(|started| started.id != before.id)
+            .is_some_and(|started| started.id != id)
         {
             self.finish_restyle();
         }
-        if self.doc.restyle_live(before.id, change) {
-            self.restyling.get_or_insert(before);
+        if self.restyling.is_none() {
+            self.restyling = self.doc.get(id).cloned();
+        }
+        if self.doc.restyle_live(id, change) {
             self.stale = true;
             self.invalidate();
         }

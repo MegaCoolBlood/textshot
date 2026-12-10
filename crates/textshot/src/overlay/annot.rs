@@ -435,7 +435,7 @@ fn area_geometry(gfx: &Gfx, form: AreaForm, rect: RectF) -> Result<ID2D1Geometry
                     radiusY: rect.height() * 0.5,
                 })?
                 .into(),
-            AreaForm::Triangle => polygon(gfx, &rect.triangle())?.into(),
+            AreaForm::Triangle(triangle) => polygon(gfx, &triangle.vertices(rect))?.into(),
         })
     }
 }
@@ -518,7 +518,9 @@ pub fn caret_position(
 mod tests {
     use super::*;
     use crate::image::Image;
-    use textshot_core::annotation::Style;
+    use textshot_core::annotation::{Style, Triangle};
+    use textshot_core::geometry::PointI;
+    use textshot_core::reshape::ReshapeDrag;
 
     fn composite(gfx: &Gfx, renderer: &Renderer, source: &Image, a: &Annotation) -> Result<Image> {
         let input = gfx.bitmap_from_image(source)?;
@@ -542,6 +544,59 @@ mod tests {
     }
 
     #[test]
+    fn edited_triangle_frames_fills_and_effects_use_the_same_partly_offscreen_contour() -> Result<()>
+    {
+        let gfx = Gfx::new()?;
+        let renderer = Renderer::new(&gfx)?;
+        let image = Image::new(
+            128,
+            128,
+            (0..128 * 128)
+                .flat_map(|i| {
+                    let blue = if (i % 128 + i / 128) % 2 == 0 { 0 } else { 255 };
+                    [blue, 0, 0, 255]
+                })
+                .collect(),
+        );
+        let rect = RectF::new(32.0, 36.0, 96.0, 86.0);
+        for shape in [
+            Shape::Block(rect),
+            Shape::Rect(rect),
+            Shape::Blur { rect, radius: 8.0 },
+            Shape::Pixelate { rect, block: 8.0 },
+        ] {
+            let frame = matches!(shape, Shape::Rect(_));
+            let mut a = Annotation {
+                id: 1,
+                shape,
+                rotation: 0,
+                form: AreaForm::Triangle(Triangle::UPRIGHT),
+                style: Style {
+                    color: Rgba::RED,
+                    width: 3.0,
+                },
+            };
+            let drag = ReshapeDrag::begin(
+                a.clone(),
+                0,
+                RectF::new(0.0, 0.0, 128.0, 128.0),
+                PointI::new(64, 36),
+            )
+            .unwrap();
+            (a.shape, a.form) = drag.geometry_at(PointI::new(-20, 24), false);
+            let drawn = composite(&gfx, &renderer, &image, &a)?;
+            let changed = |x: usize, y: usize| {
+                let i = (128 * y + x) * 4;
+                drawn.bgra[i].abs_diff(image.bgra[i]) > 25 || drawn.bgra[i + 2] > 25
+            };
+            assert!(changed(12, 41), "new slanted edge: {a:?}");
+            assert_eq!(changed(3, 45), !frame, "new interior: {a:?}");
+            assert!(!changed(64, 39), "old tip: {a:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn rotated_effects_sample_the_screen_only_inside_the_contour() -> Result<()> {
         let gfx = Gfx::new()?;
         let renderer = Renderer::new(&gfx)?;
@@ -561,7 +616,11 @@ mod tests {
                 .collect(),
         );
         let rect = RectF::new(24.0, 44.0, 104.0, 84.0);
-        for form in [AreaForm::Rectangle, AreaForm::Oval, AreaForm::Triangle] {
+        for form in [
+            AreaForm::Rectangle,
+            AreaForm::Oval,
+            AreaForm::Triangle(Triangle::UPRIGHT),
+        ] {
             for shape in [
                 Shape::Blur { rect, radius: 8.0 },
                 Shape::Pixelate { rect, block: 8.0 },

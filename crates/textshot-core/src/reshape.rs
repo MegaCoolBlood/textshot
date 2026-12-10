@@ -1,7 +1,7 @@
 //! Editing the points of an annotation after it was drawn: which points can be dragged and what
 //! the shape looks like while one of them is.
 
-use crate::annotation::{axis_lock, points_bounds, Annotation, Shape};
+use crate::annotation::{axis_lock, points_bounds, Annotation, AreaForm, Shape, Triangle};
 use crate::geometry::{CursorKind, Handle, PointF, PointI, RectF};
 
 /// A side of a rectangle has to be at least this long (in pixels) to get a handle in the middle
@@ -31,8 +31,68 @@ pub struct Anchor {
     pub cursor: CursorKind,
 }
 
+/// Stem and round grip in screen coordinates. Both painting and hit testing use this layout.
+#[derive(Clone, Copy, Debug)]
+pub struct RotationHandle {
+    pub stem: PointF,
+    pub grip: PointF,
+    pub radius: f32,
+}
+
+impl RotationHandle {
+    /// Places the grip above the local top edge; it turns with the drawing.
+    pub fn new(a: &Annotation, scale: f32) -> Self {
+        let r = a.local_bounds();
+        let pivot = r.center();
+        let top = PointF::new(pivot.x, r.top);
+        Self {
+            stem: top.rotated(pivot, a.rotation),
+            grip: top.translate(0.0, -24.0 * scale).rotated(pivot, a.rotation),
+            radius: 5.0 * scale,
+        }
+    }
+
+    /// Allows a small margin around the visible grip.
+    pub fn hits(self, p: PointF) -> bool {
+        self.grip.distance(p) <= self.radius * 1.4
+    }
+}
+
+/// Rotating a picked drawing about its original center without snapping to the initial click.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RotationDrag {
+    pivot: PointF,
+    initial: i32,
+    start_direction: f32,
+}
+
+impl RotationDrag {
+    /// Begins at the actual press position, not necessarily the exact center of the grip.
+    pub fn begin(a: &Annotation, press: PointF) -> Self {
+        let pivot = a.local_bounds().center();
+        Self {
+            pivot,
+            initial: a.rotation,
+            start_direction: (press.y - pivot.y).atan2(press.x - pivot.x),
+        }
+    }
+
+    /// Absolute clockwise angle in slider degrees. At the pivot there is no direction.
+    pub fn angle_at(self, p: PointF) -> Option<i32> {
+        let (x, y) = (p.x - self.pivot.x, p.y - self.pivot.y);
+        if x == 0.0 && y == 0.0 {
+            return None;
+        }
+        let delta = (y.atan2(x) - self.start_direction).to_degrees().round() as i32;
+        if delta.rem_euclid(360) == 0 {
+            return Some(self.initial);
+        }
+        Some((self.initial + delta + 180).rem_euclid(360) - 180)
+    }
+}
+
 /// The points that can be dragged: both ends of a line or an arrow, the corners and sides of a
-/// rectangle, block, blur or pixelation, and the same eight around a free-hand stroke (which
+/// rectangular or oval area (the three actual vertices for a triangle), the eight around a free-hand stroke (which
 /// scales it), and four corners around text (which scale its font).
 pub fn anchors(a: &Annotation) -> Vec<Anchor> {
     let mut anchors = match &a.shape {
@@ -46,8 +106,22 @@ pub fn anchors(a: &Annotation) -> Vec<Anchor> {
                 cursor: CursorKind::Cross,
             })
             .collect(),
-        Shape::Rect(r) | Shape::Block(r) => rect_anchors(*r),
-        Shape::Blur { rect, .. } | Shape::Pixelate { rect, .. } => rect_anchors(*rect),
+        Shape::Rect(r)
+        | Shape::Block(r)
+        | Shape::Blur { rect: r, .. }
+        | Shape::Pixelate { rect: r, .. } => match a.form {
+            AreaForm::Triangle(t) => t
+                .vertices(*r)
+                .into_iter()
+                .enumerate()
+                .map(|(index, pos)| Anchor {
+                    index,
+                    pos,
+                    cursor: CursorKind::Cross,
+                })
+                .collect(),
+            _ => rect_anchors(*r),
+        },
         Shape::Free(points) if !points.is_empty() => rect_anchors(points_bounds(points, 0.0)),
         Shape::Text { pos, size, .. } => {
             corner_anchors(RectF::new(pos.x, pos.y, pos.x + size.0, pos.y + size.1))
@@ -181,9 +255,38 @@ impl ReshapeDrag {
         &self.original
     }
 
+    /// The shape and contour with the anchor where the pointer is at `p`. Moving a triangle
+    /// vertex leaves its two siblings fixed in screen space, even if its pivot changes.
+    pub fn geometry_at(&self, p: PointI, shift: bool) -> (Shape, AreaForm) {
+        let a = &self.original;
+        if let AreaForm::Triangle(t) = a.form {
+            let mut shape = a.shape.clone();
+            if p == self.start {
+                return (shape, a.form);
+            }
+            if let Shape::Rect(r)
+            | Shape::Block(r)
+            | Shape::Blur { rect: r, .. }
+            | Shape::Pixelate { rect: r, .. } = &mut shape
+            {
+                let old_center = r.center();
+                let delta = PointF::new((p.x - self.start.x) as f32, (p.y - self.start.y) as f32)
+                    .rotated(PointF::default(), -a.rotation);
+                let mut vertices = t.vertices(*r);
+                vertices[self.index] = vertices[self.index].translate(delta.x, delta.y);
+                let (t, bounds) = Triangle::fit(vertices);
+                let center = bounds.center();
+                let world = center.rotated(old_center, a.rotation);
+                *r = bounds.translate(world.x - center.x, world.y - center.y);
+                return (shape, AreaForm::Triangle(t));
+            }
+        }
+        (self.shape_at(p, shift), a.form)
+    }
+
     /// The shape with the anchor where the pointer is at `p`. With `shift`, a line or arrow
     /// end snaps to the horizontal or vertical axis through the other end.
-    pub fn shape_at(&self, p: PointI, shift: bool) -> Shape {
+    fn shape_at(&self, p: PointI, shift: bool) -> Shape {
         let dx = limit(
             p.x - self.start.x,
             self.anchor.x,
@@ -451,6 +554,57 @@ mod tests {
         ReshapeDrag::begin(a.clone(), index, area(), PointI::new(from.0, from.1))
             .expect("the anchor exists")
             .shape_at(PointI::new(to.0, to.1), false)
+    }
+
+    #[test]
+    fn rotating_from_an_offset_press_continues_the_existing_angle_across_the_seam() {
+        let mut a = annotation(Shape::Block(RectF::new(0.0, 0.0, 80.0, 20.0)));
+        a.rotation = 150;
+        let pivot = a.local_bounds().center();
+        let h = RotationHandle::new(&a, 1.5);
+        assert!((h.grip.distance(h.stem) - 36.0).abs() < 0.001);
+        let press = h.grip.translate(2.0, -3.0);
+        assert!(h.hits(press));
+        assert!(!h.hits(h.stem));
+        let drag = RotationDrag::begin(&a, press);
+        assert_eq!(drag.angle_at(press), Some(150));
+        assert_eq!(drag.angle_at(press.rotated(pivot, 75)), Some(-135));
+        assert_eq!(drag.angle_at(press.rotated(pivot, -60)), Some(90));
+        assert_eq!(drag.angle_at(pivot), None);
+    }
+
+    #[test]
+    fn every_rotated_triangle_vertex_moves_independently_and_keeps_its_identity() {
+        let mut a = annotation(Shape::Blur {
+            rect: RectF::new(30.0, 40.0, 100.0, 80.0),
+            radius: 5.0,
+        });
+        a.form = AreaForm::Triangle(Triangle::UPRIGHT);
+        a.rotation = -38;
+        for i in 0..3 {
+            let before = anchors(&a);
+            assert_eq!(before.len(), 3);
+            let p = before[i].pos;
+            let start = PointI::new(p.x.round() as i32, p.y.round() as i32);
+            let drag = ReshapeDrag::begin(a.clone(), i, area(), start).unwrap();
+            let end = PointI::new(start.x - 127, start.y + 51);
+            (a.shape, a.form) = drag.geometry_at(end, false);
+            for (j, h) in anchors(&a).iter().enumerate() {
+                let expected = if j == i {
+                    p.translate(-127.0, 51.0)
+                } else {
+                    before[j].pos
+                };
+                assert!(
+                    h.pos.distance(expected) < 0.001,
+                    "vertex {j} after dragging {i}"
+                );
+            }
+            assert_eq!(
+                drag.geometry_at(start, false),
+                (drag.original().shape.clone(), drag.original().form)
+            );
+        }
     }
 
     #[test]

@@ -5,10 +5,11 @@ use anyhow::Result;
 use textshot_core::annotation::Annotation;
 use textshot_core::color::Rgba;
 use textshot_core::geometry::{place_label, PointF, PointI, RectF, RectI};
+use textshot_core::reshape::RotationHandle;
 use windows::core::w;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1Bitmap1, ID2D1SolidColorBrush, D2D1_DRAW_TEXT_OPTIONS_NONE,
+    ID2D1Bitmap1, ID2D1SolidColorBrush, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
     D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
@@ -50,11 +51,12 @@ pub struct Scene<'a> {
     /// The blinking text cursor: its rectangle and color.
     pub caret: Option<(D2D_RECT_F, Rgba)>,
     /// The annotation picked for moving: a frame is drawn around it.
-    pub highlight: Option<RectF>,
+    pub highlight: Option<&'a Annotation>,
     /// The drawing under the pointer in the list of drawings.
     pub hovered: Option<RectF>,
     /// The points of the picked annotation that can be dragged to change its shape.
     pub handles: &'a [PointF],
+    pub rotation_handle: Option<RotationHandle>,
     pub toolbar: Option<ToolbarView<'a>>,
     pub layers: Option<LayersView<'a>>,
     pub flyout: Option<FlyoutView<'a>>,
@@ -174,11 +176,14 @@ impl Painter {
                     }
                 }
             }
-            if let Some(bounds) = scene.highlight {
-                self.draw_highlight(gfx, bounds);
+            if let Some(a) = scene.highlight {
+                super::annot::with_rotation(gfx, a, || self.draw_highlight(gfx, a.local_bounds()));
             }
             if let Some(bounds) = scene.hovered {
                 self.draw_highlight(gfx, bounds);
+            }
+            if let Some(handle) = scene.rotation_handle {
+                self.draw_rotation_handle(gfx, handle);
             }
             for p in scene.handles {
                 self.draw_handle(gfx, *p);
@@ -226,6 +231,25 @@ impl Painter {
         let r = RectI::new(cx - half, cy - half, cx + half + 1, cy + half + 1);
         self.fill(gfx, rect_i(r), Rgba::WHITE);
         self.frame(gfx, r, HIGHLIGHT_COLOR);
+    }
+
+    fn draw_rotation_handle(&self, gfx: &Gfx, handle: RotationHandle) {
+        let point = |p: PointF| Vector2 { X: p.x, Y: p.y };
+        let circle = D2D1_ELLIPSE {
+            point: point(handle.grip),
+            radiusX: handle.radius,
+            radiusY: handle.radius,
+        };
+        // SAFETY: the painter owns the brush; all calls are inside the overlay draw session.
+        unsafe {
+            self.brush.SetColor(&color(HIGHLIGHT_COLOR));
+            gfx.dc
+                .DrawLine(point(handle.stem), circle.point, &self.brush, 1.5, None);
+            self.brush.SetColor(&color(Rgba::WHITE));
+            gfx.dc.FillEllipse(&circle, &self.brush);
+            self.brush.SetColor(&color(HIGHLIGHT_COLOR));
+            gfx.dc.DrawEllipse(&circle, &self.brush, 1.5, None);
+        }
     }
 
     /// The one pixel wide border of `r`.
