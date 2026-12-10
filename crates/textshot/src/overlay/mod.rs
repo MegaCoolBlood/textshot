@@ -22,6 +22,7 @@ use textshot_core::color::Rgba;
 use textshot_core::config::{CaptureAction, CaptureHotkeys, Config, FontConfig, Pen};
 use textshot_core::geometry::{CursorKind, PointF, PointI, RectI};
 use textshot_core::hotkey::Modifiers;
+use textshot_core::layers::LayerButton;
 use textshot_core::pick::MoveDrag;
 use textshot_core::reshape::{self, ReshapeDrag};
 use windows::core::{w, BOOL, PCWSTR};
@@ -697,6 +698,15 @@ impl Overlay {
             }
             CaptureAction::ToggleLayers => {
                 self.toggle_layers();
+                Step::handled(0)
+            }
+            CaptureAction::BringToFront
+            | CaptureAction::BringForward
+            | CaptureAction::SendBackward
+            | CaptureAction::SendToBack => {
+                if let Some(button) = LayerButton::of(action) {
+                    self.layers_button(button);
+                }
                 Step::handled(0)
             }
             _ if self.selection.rect().is_some() => Step::end(End::Action(action)),

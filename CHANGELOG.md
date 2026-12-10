@@ -31,6 +31,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
   - Every change is one undo step (`Ctrl+Z` / `Ctrl+Y`), including the stacking order.
 - A new in-capture hotkey for the list (`L`, configurable in the options dialog). The options dialog is a little
   taller again.
+- Own hotkeys for the stacking order of the picked drawing: `Home` brings it to the front, `PageUp` one step
+  forward, `PageDown` one step backward and `End` sends it to the back. They do nothing without a pick, work with
+  or without the list open, are one undo step each and can be changed in the options dialog (which grew taller
+  for the four new rows). The tooltips of the list's buttons show them.
 
 ### Changed
 - The right mouse button no longer cancels a capture; it did so anywhere in the overlay and threw the drawings
