@@ -111,6 +111,20 @@ pub enum Shape {
 }
 
 impl Shape {
+    /// The tool that draws this kind of shape.
+    pub fn tool(&self) -> Tool {
+        match self {
+            Shape::Rect(_) => Tool::Rect,
+            Shape::Block(_) => Tool::Block,
+            Shape::Blur { .. } => Tool::Blur,
+            Shape::Pixelate { .. } => Tool::Pixelate,
+            Shape::Line { .. } => Tool::Line,
+            Shape::Arrow { .. } => Tool::Arrow,
+            Shape::Free(_) => Tool::Free,
+            Shape::Text { .. } => Tool::Text,
+        }
+    }
+
     /// Moves the shape by `(dx, dy)` pixels.
     pub fn translate(&mut self, dx: f32, dy: f32) {
         match self {
