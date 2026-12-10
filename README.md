@@ -14,7 +14,7 @@ and then copy the image, save it, open it, or extract the text from it – all w
   the desktop is grabbed on the GPU (DXGI desktop duplication) so the overlay appears in about 45 ms even on a
   three-monitor setup (GDI is the automatic fallback)
 - **Selection**: move, resize by 8 handles, nudge with the arrow keys, live `W x H` label
-- **Annotation**: rectangle, filled block, blur, line, arrow, free-hand, text; color with alpha, pen size, font; undo/redo;
+- **Annotation**: frame, fill, blur and pixelate in three shapes; line, arrow, free-hand and text; undo/redo;
   drawn elements can be edited afterwards: move (drag or arrow keys), reshape by handles (e.g. an arrow's start or
   end point or a text's font size), delete, duplicate, change a text and restyle it (color, transparency, pen size,
   font); a list of all
@@ -57,16 +57,21 @@ Feature checklist and original defaults: [docs/features.md](docs/features.md).
 | `Home` / `PageUp` | Bring the picked annotation to the front / one step forward |
 | `PageDown` / `End` | Send the picked annotation one step backward / to the back |
 
-Pick an annotation with a click while the select tool is active (or `Ctrl` + click with any tool); drag the square
+For a frame, fill, blur or pixelation, click the shape button just after the text tool to cycle through
+**Rectangle** (default), **Oval** and **Triangle**. Hold `Ctrl` while drawing a rectangle or oval to make a square
+or circle. The shape button affects new drawings, not existing ones.
+
+Pick an annotation with the select tool (or `Ctrl` + click when `Ctrl` is not used for a square or circle); drag the square
 handles that appear to reshape it. The list of drawings (toolbar button or `L`) picks a drawing by its row, changes
 its stacking order (buttons, hotkeys or drag a row) and duplicates or deletes it; a double-click on the row of a text
 edits it. The list stays open (or closed) for the next capture, as you left it.
 
-While an annotation is picked, the color button, the font button and the sliders of the settings flyout change the
-picked drawing as well as the pen (and the toolbar shows the values of the picked drawing); each change is one undo
-step.
+To rotate a shape or text, pick it, open the settings flyout and adjust **Rotation**. The wheel changes the
+angle by 1 degree per notch (`Shift` + wheel: 5 degrees). Rotation affects only the picked drawing; rotating blur
+or pixelation turns the mask, not the screenshot beneath it. The color, font and pen controls still change both
+the picked drawing (where applicable) and the pen. One slider drag is one undo step.
 
-All of them can be changed in the options dialog.
+The global and in-capture hotkeys can be changed in the options dialog.
 
 ## Install
 

@@ -1,7 +1,7 @@
 //! Drawing of the toolbar, the settings flyout and tooltips.
 
 use anyhow::Result;
-use textshot_core::annotation::Tool;
+use textshot_core::annotation::{AreaForm, Tool};
 use textshot_core::color::Rgba;
 use textshot_core::config::CaptureAction;
 use textshot_core::geometry::RectI;
@@ -32,6 +32,7 @@ const ICON: Rgba = Rgba::new(232, 232, 232, 255);
 pub struct ToolbarView<'a> {
     pub layout: &'a Layout,
     pub active: Tool,
+    pub area_form: AreaForm,
     pub hover: Option<Button>,
     pub pen_color: Rgba,
     pub font_color: Rgba,
@@ -43,7 +44,7 @@ pub struct ToolbarView<'a> {
 
 pub struct FlyoutView<'a> {
     pub flyout: &'a Flyout,
-    pub values: [(Slider, i32); 4],
+    pub values: [(Slider, i32); Slider::ALL.len()],
 }
 
 /// What a row of the list of drawings shows.
@@ -379,6 +380,16 @@ impl Chrome {
         self.set(fg);
         match button {
             Button::Tool(tool) => self.tool_icon(&c, tool, fg)?,
+            Button::Form => {
+                match v.area_form {
+                    AreaForm::Rectangle => c.frame(4.0, 5.0, 18.0, 16.0),
+                    AreaForm::Oval => c.circle(11.0, 10.5, 6.5, false),
+                    AreaForm::Triangle => {
+                        c.polygon(&[(11.0, 4.0), (19.0, 17.0), (3.0, 17.0)], false)?
+                    }
+                }
+                c.polyline(&[(15.0, 20.0), (18.0, 22.0), (21.0, 20.0)])?;
+            }
             Button::Color => {
                 self.set(Rgba::WHITE.with_alpha(fg.a));
                 c.circle(12.0, 12.0, 8.5, true);

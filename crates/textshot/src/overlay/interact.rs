@@ -1,6 +1,6 @@
 //! Mouse and toolbar interaction of the overlay.
 
-use textshot_core::annotation::{Shape, Style, Tool};
+use textshot_core::annotation::{AreaForm, Shape, Style, Tool};
 use textshot_core::color::Rgba;
 use textshot_core::config::CaptureAction;
 use textshot_core::geometry::{CursorKind, PointF, PointI, RectI};
@@ -71,7 +71,13 @@ impl Overlay {
         }
         let button = layout.button_rect(Button::Settings)?;
         let (bounds, _) = self.monitor_of(&layout.rect);
-        Some(Flyout::new(&layout.rect, &button, &bounds, layout.scale))
+        Some(Flyout::new(
+            &layout.rect,
+            &button,
+            &bounds,
+            layout.scale,
+            self.selected_annotation().is_some(),
+        ))
     }
 
     /// Bounds and UI scale of the monitor under the middle of `r`.
@@ -91,9 +97,17 @@ impl Overlay {
         }
         let button = self.hover?;
         let anchor = layout.button_rect(button)?;
-        let text = match button.action().map(|a| self.hotkeys.get(a)) {
-            Some(hk) if hk.vk != 0 => format!("{} ({hk})", button.title()),
-            _ => button.title().to_string(),
+        let text = if button == Button::Form {
+            format!(
+                "Shape: {} (click for {})",
+                self.area_form.name(),
+                self.area_form.next().name()
+            )
+        } else {
+            match button.action().map(|a| self.hotkeys.get(a)) {
+                Some(hk) if hk.vk != 0 => format!("{} ({hk})", button.title()),
+                _ => button.title().to_string(),
+            }
         };
         Some(Tooltip {
             text,
@@ -149,10 +163,13 @@ impl Overlay {
         pick(self.doc.items(), at, tolerance)
     }
 
-    /// Whether a press may pick up annotations: with the select tool, or with any tool while
-    /// Ctrl is held.
+    /// Ctrl picks with a drawing tool unless it is used to draw a square or circle.
     fn can_grab(&self) -> bool {
-        self.effective_tool() == Tool::Select || key_down(VK_CONTROL.0)
+        self.effective_tool() == Tool::Select || (key_down(VK_CONTROL.0) && !self.ctrl_constrains())
+    }
+
+    fn ctrl_constrains(&self) -> bool {
+        self.effective_tool().is_area() && self.area_form != AreaForm::Triangle
     }
 
     /// The annotation a press at `p` would pick up.
@@ -345,7 +362,9 @@ impl Overlay {
         if self.press == Press::Reshape {
             self.drag_reshape(self.cursor);
         }
+        let square = key_down(VK_CONTROL.0) && self.ctrl_constrains();
         if let Some(g) = &mut self.gesture {
+            g.square = square;
             g.update(self.cursor, shift);
             self.invalidate();
         }
@@ -360,7 +379,7 @@ impl Overlay {
                 color: self.pen.color,
                 width: self.pen.width,
             };
-            self.doc.push(shape, style);
+            self.doc.push_with_form(shape, style, self.area_form);
         }
     }
 
@@ -370,6 +389,7 @@ impl Overlay {
             Slider::Blur => self.pen.blur_radius.round() as i32,
             Slider::PenSize => self.pen.width.round() as i32,
             Slider::Pixelate => self.pen.pixelate_block.round() as i32,
+            Slider::Rotation => 0,
         })
     }
 
@@ -387,6 +407,7 @@ impl Overlay {
             Slider::Blur => self.pen.blur_radius = v as f32,
             Slider::PenSize => self.pen.width = v as f32,
             Slider::Pixelate => self.pen.pixelate_block = v as f32,
+            Slider::Rotation => {}
         }
         self.restyle_picked(&Self::slider_change(slider, v));
         self.invalidate();
@@ -486,7 +507,7 @@ impl Overlay {
         step
     }
 
-    pub(super) fn on_mouse_move(&mut self, p: PointI) -> Step {
+    pub(super) fn on_mouse_move(&mut self, p: PointI, ctrl: bool) -> Step {
         self.cursor = p;
         match self.press {
             Press::Selection => {
@@ -495,7 +516,9 @@ impl Overlay {
             }
             Press::Draw => {
                 let shift = key_down(VK_SHIFT.0);
+                let square = ctrl && self.ctrl_constrains();
                 if let Some(g) = &mut self.gesture {
+                    g.square = square;
                     g.update(p, shift);
                 }
                 self.invalidate();
@@ -529,7 +552,7 @@ impl Overlay {
         Step::handled(0)
     }
 
-    pub(super) fn on_button_up(&mut self, p: PointI) -> Step {
+    pub(super) fn on_button_up(&mut self, p: PointI, ctrl: bool) -> Step {
         self.cursor = p;
         let press = std::mem::replace(&mut self.press, Press::None);
         // SAFETY: releasing the capture taken on button down (a no-op without one).
@@ -544,7 +567,9 @@ impl Overlay {
             }
             Press::Draw => {
                 let shift = key_down(VK_SHIFT.0);
+                let square = ctrl && self.ctrl_constrains();
                 if let Some(g) = &mut self.gesture {
+                    g.square = square;
                     g.update(p, shift);
                 }
                 self.finish_gesture();
@@ -570,6 +595,11 @@ impl Overlay {
 
     fn activate(&mut self, button: Button) -> Step {
         match button {
+            Button::Form => {
+                self.area_form = self.area_form.next();
+                self.flyout_open = false;
+                log::debug!("area shape: {}", self.area_form.name());
+            }
             Button::Tool(t) => {
                 let next = if self.tool == t { Tool::Select } else { t };
                 self.set_tool(next);

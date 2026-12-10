@@ -7,6 +7,7 @@ use textshot_core::geometry::{place_below_or_above, PointI, RectI};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
     Tool(Tool),
+    Form,
     Color,
     Font,
     Settings,
@@ -20,9 +21,10 @@ pub enum Button {
 impl Button {
     pub fn title(self) -> &'static str {
         match self {
-            Button::Tool(Tool::Select) => "Select / move annotations (Ctrl+drag: any tool)",
-            Button::Tool(Tool::Rect) => "Rectangle",
-            Button::Tool(Tool::Block) => "Filled rectangle",
+            Button::Tool(Tool::Select) => "Select / move annotations",
+            Button::Tool(Tool::Rect) => "Frame (Ctrl: square or circle)",
+            Button::Tool(Tool::Block) => "Filled shape (Ctrl: square or circle)",
+            Button::Form => "Shape for frame, fill, blur and pixelate",
             Button::Tool(Tool::Blur) => "Blur",
             Button::Tool(Tool::Pixelate) => "Pixelate",
             Button::Tool(Tool::Line) => "Line (Shift: straight)",
@@ -31,7 +33,7 @@ impl Button {
             Button::Tool(Tool::Text) => "Text",
             Button::Color => "Pen color (also changes the picked drawing)",
             Button::Font => "Font (also changes the picked text)",
-            Button::Settings => "Transparency, blur, pen size (also of the picked drawing)",
+            Button::Settings => "Transparency, blur, pen size and rotation of the picked drawing",
             Button::Layers => "List of drawings",
             Button::Undo => "Undo",
             Button::Redo => "Redo",
@@ -70,6 +72,7 @@ const GROUPS: [&[Button]; 3] = [
         Button::Tool(Tool::Arrow),
         Button::Tool(Tool::Free),
         Button::Tool(Tool::Text),
+        Button::Form,
     ],
     &[
         Button::Color,
@@ -180,7 +183,7 @@ mod tests {
     #[test]
     fn has_every_button_once() {
         let l = Layout::new(&RectI::new(100, 100, 400, 300), &MONITOR, 1.0);
-        assert_eq!(l.buttons.len(), 22);
+        assert_eq!(l.buttons.len(), 23);
         for (i, (a, _)) in l.buttons.iter().enumerate() {
             assert!(
                 l.buttons[i + 1..].iter().all(|(b, _)| b != a),

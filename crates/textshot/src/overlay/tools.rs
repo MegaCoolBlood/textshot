@@ -14,6 +14,7 @@ pub struct Gesture {
     start: PointI,
     current: PointI,
     shift: bool,
+    pub square: bool,
     free: Option<FreehandBuilder>,
     /// The pointer may only move inside this rectangle.
     area: RectI,
@@ -33,6 +34,7 @@ impl Gesture {
             start: p,
             current: p,
             shift: false,
+            square: false,
             free: (tool == Tool::Free)
                 .then(|| FreehandBuilder::new(center(p), FREEHAND_MIN_DISTANCE)),
             area,
@@ -49,7 +51,12 @@ impl Gesture {
 
     /// The shape drawn so far, `None` while it is empty (a click without movement).
     pub fn shape(&self, pen: &Pen) -> Option<Shape> {
-        let (a, b) = (self.start, self.current);
+        let a = self.start;
+        let b = if self.square && self.tool.is_area() {
+            self.area.square_end(a, self.current)
+        } else {
+            self.current
+        };
         match self.tool {
             Tool::Select | Tool::Text => None,
             Tool::Free => self.free.as_ref().map(|f| Shape::Free(f.points().to_vec())),
@@ -123,6 +130,33 @@ mod tests {
         let mut g = Gesture::begin(tool, PointI::new(from.0, from.1), AREA);
         g.update(PointI::new(to.0, to.1), shift);
         g.shape(&Pen::default())
+    }
+
+    #[test]
+    fn a_constrained_area_stays_square_in_every_direction_and_at_the_edge() {
+        for tool in [Tool::Rect, Tool::Block, Tool::Blur, Tool::Pixelate] {
+            let mut g = Gesture::begin(tool, PointI::new(150, 115), AREA);
+            g.square = true;
+            for (x, y, side) in [
+                (190, 117, 40),
+                (110, 110, 15),
+                (190, 110, 15),
+                (110, 117, 40),
+            ] {
+                g.update(PointI::new(x, y), false);
+                let shape = g.shape(&Pen::default()).unwrap();
+                let r = match shape {
+                    Shape::Rect(r)
+                    | Shape::Block(r)
+                    | Shape::Blur { rect: r, .. }
+                    | Shape::Pixelate { rect: r, .. } => r,
+                    _ => panic!("expected area"),
+                };
+                assert_eq!(r.width(), r.height());
+                assert_eq!(r.width(), (side + i32::from(tool != Tool::Rect)) as f32);
+                assert!(r.top >= AREA.top as f32 && r.bottom <= AREA.bottom as f32);
+            }
+        }
     }
 
     #[test]

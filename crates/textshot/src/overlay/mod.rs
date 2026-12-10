@@ -18,7 +18,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
-use textshot_core::annotation::{Annotation, Document, Style, Tool};
+use textshot_core::annotation::{Annotation, AreaForm, Document, Style, Tool};
 use textshot_core::color::Rgba;
 use textshot_core::config::{CaptureAction, CaptureHotkeys, Config, FontConfig, Pen};
 use textshot_core::geometry::{CursorKind, PointF, PointI, RectI};
@@ -61,6 +61,7 @@ use tools::Gesture;
 use ui_paint::{FlyoutView, ToolbarView};
 
 const CLASS_NAME: PCWSTR = w!("TextShot.Overlay");
+const MK_CONTROL: usize = 0x0008;
 
 /// How the overlay ended.
 pub enum Outcome {
@@ -102,6 +103,7 @@ struct Overlay {
     dim: Rgba,
     done: Option<DoneFn>,
     tool: Tool,
+    area_form: AreaForm,
     doc: Document,
     pen: Pen,
     font: FontConfig,
@@ -263,6 +265,7 @@ fn build(
         dim: Rgba::BLACK.with_alpha(cfg.general.dim_alpha),
         done: Some(done),
         tool: Tool::Select,
+        area_form: AreaForm::Rectangle,
         doc: Document::new(),
         pen: cfg.pen.clone(),
         font: cfg.font.clone(),
@@ -509,6 +512,12 @@ impl Overlay {
             (Some(g), None) => (
                 g.shape(&self.pen).map(|shape| Annotation {
                     id: 0,
+                    form: if shape.tool().is_area() {
+                        self.area_form
+                    } else {
+                        AreaForm::Rectangle
+                    },
+                    rotation: 0,
                     shape,
                     style: pen_style,
                 }),
@@ -535,6 +544,7 @@ impl Overlay {
         let toolbar = layout.as_ref().map(|layout| ToolbarView {
             layout,
             active: self.effective_tool(),
+            area_form: self.area_form,
             hover: self.hover,
             pen_color: self.shown_color(),
             font_color: self.shown_font_color(),
@@ -613,8 +623,12 @@ impl Overlay {
             }
             WM_LBUTTONDOWN => self.on_button_down(point_from_lparam(lparam)),
             WM_LBUTTONDBLCLK => self.on_double_click(point_from_lparam(lparam)),
-            WM_MOUSEMOVE => self.on_mouse_move(point_from_lparam(lparam)),
-            WM_LBUTTONUP => self.on_button_up(point_from_lparam(lparam)),
+            WM_MOUSEMOVE => {
+                self.on_mouse_move(point_from_lparam(lparam), wparam.0 & MK_CONTROL != 0)
+            }
+            WM_LBUTTONUP => {
+                self.on_button_up(point_from_lparam(lparam), wparam.0 & MK_CONTROL != 0)
+            }
             WM_MOUSEWHEEL => {
                 let delta = (wparam.0 >> 16) as u16 as i16;
                 self.on_wheel(i32::from(delta) / 120)
@@ -625,7 +639,7 @@ impl Overlay {
             WM_CLOSE => Step::end(End::Cancel),
             WM_KEYDOWN | WM_SYSKEYDOWN => self.on_key(wparam.0 as u16),
             WM_KEYUP | WM_SYSKEYUP => {
-                if wparam.0 as u16 == VK_SHIFT.0 {
+                if [VK_SHIFT.0, VK_CONTROL.0].contains(&(wparam.0 as u16)) {
                     self.refresh_gesture();
                 }
                 Step::UNHANDLED
@@ -637,6 +651,9 @@ impl Overlay {
     }
 
     fn on_key(&mut self, vk: u16) -> Step {
+        if [VK_SHIFT.0, VK_CONTROL.0].contains(&vk) && self.gesture.is_some() {
+            self.refresh_gesture();
+        }
         if let Some(step) = self.on_text_key(vk) {
             return step;
         }
