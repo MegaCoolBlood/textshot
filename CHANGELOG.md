@@ -19,6 +19,17 @@ and the project uses [Semantic Versioning](https://semver.org/).
   (`Ctrl+Z` / `Ctrl+Y`).
 - The options dialog has the three new in-capture actions (delete, duplicate, edit text) and grew taller to
   show all of them.
+- A list of drawings. The new toolbar button (stacked layers) or `L` shows a panel next to the selection with one
+  row per drawing, the frontmost on top; each row has the tool icon, its name (a text shows its beginning) and its
+  color. It is for drawings that are hard to hit or that lie on top of each other:
+  - Click a row to pick that drawing (it gets the frame and handles); the list scrolls to the picked drawing.
+  - The buttons below the list bring it to the front, one step forward or backward, or to the back, duplicate it
+    or delete it. A button is greyed out when it would do nothing.
+  - Drag a row to another place in the list to change the stacking order; a line shows where it will land.
+  - Hovering a row outlines its drawing; the mouse wheel and the scrollbar scroll a long list.
+  - Every change is one undo step (`Ctrl+Z` / `Ctrl+Y`), including the stacking order.
+- A new in-capture hotkey for the list (`L`, configurable in the options dialog). The options dialog is a little
+  taller again.
 
 ## [0.1.0] - Unreleased
 
