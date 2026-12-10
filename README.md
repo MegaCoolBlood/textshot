@@ -56,7 +56,7 @@ Feature checklist and original defaults: [docs/features.md](docs/features.md).
 
 Pick an annotation with a click while the select tool is active (or `Ctrl` + click with any tool); drag the square
 handles that appear to reshape it. The list of drawings (toolbar button or `L`) picks a drawing by its row, changes
-its stacking order (buttons or drag a row) and duplicates or deletes it.
+its stacking order (buttons or drag a row) and duplicates or deletes it; a double-click on the row of a text edits it.
 
 All of them can be changed in the options dialog.
 
