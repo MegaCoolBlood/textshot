@@ -17,7 +17,7 @@ use std::time::Duration;
 use common::*;
 use textshot_core::geometry::PointI;
 use textshot_core::layers::LayerButton;
-use windows::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_LBUTTONUP, WM_RBUTTONUP};
+use windows::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_LBUTTONUP};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -176,17 +176,23 @@ fn every_way_to_start_a_capture_opens_a_topmost_overlay() {
 }
 
 #[test]
-fn the_overlay_is_closed_by_escape_right_click_and_wm_close() {
+fn the_overlay_is_closed_by_escape_and_wm_close_but_not_by_the_right_button() {
     let Some(desktop) = desktop() else { return };
     let app = Instance::start(&desktop, &test_config());
 
     app.post_command(ID_CAPTURE);
     app.cancel_overlay(app.wait_for_overlay(5 * SECOND));
 
+    // The right button used to cancel the capture and with it every drawing.
     app.post_command(ID_CAPTURE);
     let overlay = app.wait_for_overlay(5 * SECOND);
-    post(overlay, WM_RBUTTONUP, 0, 0);
-    assert!(app.overlay_is_gone(5 * SECOND), "right click: still open");
+    app.right_click(overlay);
+    assert!(
+        !app.overlay_is_gone(SECOND / 2),
+        "right click closed the overlay"
+    );
+    assert_eq!(app.overlay(), Some(overlay));
+    app.cancel_overlay(overlay);
 
     app.post_command(ID_CAPTURE);
     let overlay = app.wait_for_overlay(5 * SECOND);
