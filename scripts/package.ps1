@@ -25,6 +25,17 @@ $version = $versionLine.Matches[0].Groups[1].Value
 Push-Location $root
 try {
     if (-not $SkipBuild) {
+        # rustup adds this folder to the PATH of new shells only; a shell opened before the
+        # installation (or an editor terminal) does not have it yet.
+        if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+            $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
+            if (Test-Path (Join-Path $cargoBin 'cargo.exe')) {
+                $env:Path = "$cargoBin;$env:Path"
+            }
+            else {
+                throw 'cargo was not found. Install Rust from https://rustup.rs and open a new shell.'
+            }
+        }
         cargo build --release
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
     }
