@@ -16,7 +16,8 @@ and then copy the image, save it, open it, or extract the text from it – all w
 - **Selection**: move, resize by 8 handles, nudge with the arrow keys, live `W x H` label
 - **Annotation**: rectangle, filled block, blur, line, arrow, free-hand, text; color with alpha, pen size, font; undo/redo;
   drawn elements can be edited afterwards: move (drag or arrow keys), reshape by handles (e.g. an arrow's start or
-  end point), delete, duplicate, change a text and restyle it (color, transparency, pen size, font); a list of all
+  end point or a text's font size), delete, duplicate, change a text and restyle it (color, transparency, pen size,
+  font); a list of all
   drawings (`L`) picks, deletes, duplicates and reorders them (to front / back, step by step or by drag and drop)
 - **Outputs**: copy image, save (png/jpg/bmp/gif/tif), open in default viewer, copy text (OCR), Google search of the
   recognized text, Google Lens

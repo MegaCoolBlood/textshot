@@ -627,6 +627,40 @@ fn a_text_is_edited_with_a_double_click_and_deleted_when_it_is_emptied() {
 }
 
 #[test]
+fn a_picked_text_is_resized_by_dragging_a_corner_handle() {
+    let Some(desktop) = desktop() else { return };
+    let app = Instance::start(&desktop, &test_config());
+    let (left, top, _, _) = virtual_screen();
+
+    app.post_command(ID_CAPTURE);
+    let overlay = app.wait_for_overlay(5 * SECOND);
+    app.drag_selection(overlay, (left + 100, top + 100), (left + 299, top + 249));
+    for _ in 0..TABS_TO_TEXT {
+        app.press_key(overlay, VK_TAB);
+    }
+    app.click(overlay, (left + 150, top + 180));
+    app.type_text(overlay, "Text size");
+    app.press_key(overlay, VK_ESCAPE);
+    let bounds = app.wait_for_rect("text annotation 1 bounds ");
+    app.press_key(overlay, VK_TAB);
+
+    // Pick the text, then drag its measured bottom-right handle to increase the font size.
+    app.click(overlay, (left + 155, top + 180));
+    let from = on_screen(PointI::new(bounds.right, bounds.bottom));
+    let to = on_screen(PointI::new(bounds.right + 20, bounds.bottom + 20));
+    app.drag(overlay, from, to);
+    app.wait_for_log("reshaped annotation 1 with the mouse");
+    assert_eq!(
+        app.log_count("reshaped annotation 1 with the mouse"),
+        1,
+        "one handle drag is one edit:\n{}",
+        app.log()
+    );
+    app.press_key(overlay, VK_ESCAPE);
+    app.cancel_overlay(overlay);
+}
+
+#[test]
 #[ignore = "replaces the clipboard content"]
 fn a_reshaped_annotation_is_exported_with_its_new_shape() {
     let Some(desktop) = desktop() else { return };
