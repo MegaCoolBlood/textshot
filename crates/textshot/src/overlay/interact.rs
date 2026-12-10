@@ -3,14 +3,20 @@
 use textshot_core::annotation::{Style, Tool};
 use textshot_core::color::Rgba;
 use textshot_core::config::CaptureAction;
-use textshot_core::geometry::{CursorKind, PointI, RectI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_SHIFT};
+use textshot_core::geometry::{CursorKind, PointF, PointI, RectI};
+use textshot_core::pick::{clamp_translation, pick, MoveDrag};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetCapture, VK_CONTROL, VK_SHIFT,
+};
 
 use super::flyout::{Flyout, Slider};
 use super::paint::Tooltip;
 use super::toolbar::{Button, Hit, Layout};
 use super::tools::Gesture;
 use super::{key_down, End, Modal, Overlay, Step};
+
+/// How far beside a thin annotation (at a UI scale of 1.0) a press still grabs it.
+const GRAB_TOLERANCE: f32 = 5.0;
 
 /// What the pressed mouse button is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +26,8 @@ pub enum Press {
     Selection,
     /// Drawing an annotation.
     Draw,
+    /// Dragging an annotation to another place.
+    Move,
     /// Pressed on a toolbar button; it fires on release over the same button.
     Button(Button),
     Slider(Slider),
@@ -86,6 +94,9 @@ impl Overlay {
     }
 
     pub(super) fn cursor_kind(&self) -> CursorKind {
+        if self.press == Press::Move {
+            return CursorKind::Hand;
+        }
         let p = self.cursor;
         let layout = self.toolbar_layout();
         let over_ui = layout.as_ref().is_some_and(|l| {
@@ -93,6 +104,9 @@ impl Overlay {
         });
         if over_ui {
             return CursorKind::Arrow;
+        }
+        if self.grabbable_at(p).is_some() {
+            return CursorKind::Hand;
         }
         let inside = self.selection.rect().is_some_and(|s| s.contains(p));
         match self.effective_tool() {
@@ -103,9 +117,34 @@ impl Overlay {
         }
     }
 
+    /// The annotation that is picked for moving, unless it is gone (undone).
+    pub(super) fn selected_annotation(&self) -> Option<u64> {
+        self.selected.filter(|id| self.doc.get(*id).is_some())
+    }
+
+    /// The topmost annotation under `p` inside the selection.
+    fn annotation_at(&self, p: PointI) -> Option<u64> {
+        let area = self.selection.rect().filter(|a| a.contains(p))?;
+        let tolerance = GRAB_TOLERANCE * self.monitor_of(&area).1;
+        let at = PointF::new(p.x as f32 + 0.5, p.y as f32 + 0.5);
+        pick(self.doc.items(), at, tolerance)
+    }
+
+    /// The annotation a press at `p` would pick up: with the select tool, or with any tool
+    /// while Ctrl is held.
+    fn grabbable_at(&self, p: PointI) -> Option<u64> {
+        let can_grab = self.effective_tool() == Tool::Select || key_down(VK_CONTROL.0);
+        if can_grab {
+            self.annotation_at(p)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn set_tool(&mut self, tool: Tool) {
         self.commit_text();
         self.gesture = None;
+        self.selected = None;
         self.tool = tool;
         self.invalidate();
     }
@@ -115,6 +154,7 @@ impl Overlay {
         if self.doc.undo() {
             self.stale = true;
         }
+        self.selected = self.selected_annotation();
         self.invalidate();
     }
 
@@ -123,7 +163,65 @@ impl Overlay {
         if self.doc.redo() {
             self.stale = true;
         }
+        self.selected = self.selected_annotation();
         self.invalidate();
+    }
+
+    /// Picks the annotation `id` up for dragging; `p` is where the pointer grabbed it.
+    fn begin_grab(&mut self, id: u64, p: PointI) {
+        let Some(bounds) = self.doc.get(id).map(|a| a.bounds()) else {
+            return;
+        };
+        let Some(area) = self.selection.rect() else {
+            return;
+        };
+        self.grab = Some(MoveDrag::begin(id, bounds, area.to_f(), p));
+        self.selected = Some(id);
+        self.press = Press::Move;
+        self.capture_mouse();
+        self.invalidate();
+    }
+
+    /// Moves the grabbed annotation to where the pointer is.
+    fn drag_annotation(&mut self, p: PointI) {
+        let Some(grab) = &mut self.grab else {
+            return;
+        };
+        let id = grab.id();
+        let (dx, dy) = grab.update(p);
+        if self.doc.translate_live(id, dx, dy) {
+            self.stale = true;
+            self.invalidate();
+        }
+    }
+
+    /// Ends the drag: the whole way is one undo step.
+    fn drop_annotation(&mut self, p: PointI) {
+        self.drag_annotation(p);
+        let Some(grab) = self.grab.take() else {
+            return;
+        };
+        let (dx, dy) = grab.total();
+        self.doc.record_translation(grab.id(), dx, dy);
+        if dx != 0.0 || dy != 0.0 {
+            log::debug!(
+                "moved annotation {} by ({dx}, {dy}) with the mouse",
+                grab.id()
+            );
+        }
+    }
+
+    /// Moves the picked annotation by `(dx, dy)` pixels, staying inside the selection.
+    pub(super) fn nudge_annotation(&mut self, id: u64, dx: i32, dy: i32) {
+        let (Some(annotation), Some(area)) = (self.doc.get(id), self.selection.rect()) else {
+            return;
+        };
+        let (dx, dy) = clamp_translation(annotation.bounds(), dx as f32, dy as f32, area.to_f());
+        if self.doc.nudge(id, dx, dy) {
+            self.stale = true;
+            self.invalidate();
+            log::debug!("moved annotation {id} by ({dx}, {dy}) with the keyboard");
+        }
     }
 
     /// Re-evaluates the gesture in progress, e.g. after Shift was pressed or released.
@@ -212,6 +310,11 @@ impl Overlay {
 
         let area = self.selection.rect();
         let inside = area.is_some_and(|s| s.contains(p));
+        if let Some(id) = self.grabbable_at(p) {
+            self.begin_grab(id, p);
+            return Step::handled(0);
+        }
+        self.selected = None;
         match (self.effective_tool(), area) {
             (Tool::Select, _) => {
                 self.selection.press(p);
@@ -244,6 +347,7 @@ impl Overlay {
                 }
                 self.invalidate();
             }
+            Press::Move => self.drag_annotation(p),
             Press::Slider(slider) => {
                 let value = self
                     .toolbar_layout()
@@ -289,6 +393,7 @@ impl Overlay {
                 }
                 self.finish_gesture();
             }
+            Press::Move => self.drop_annotation(p),
             Press::Button(button) => {
                 let still_over = self
                     .toolbar_layout()

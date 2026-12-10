@@ -18,7 +18,7 @@ pub enum Button {
 impl Button {
     pub fn title(self) -> &'static str {
         match self {
-            Button::Tool(Tool::Select) => "Select",
+            Button::Tool(Tool::Select) => "Select / move annotations (Ctrl+drag: any tool)",
             Button::Tool(Tool::Rect) => "Rectangle",
             Button::Tool(Tool::Block) => "Filled rectangle",
             Button::Tool(Tool::Blur) => "Blur",

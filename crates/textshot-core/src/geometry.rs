@@ -183,6 +183,16 @@ impl RectF {
             self.bottom + dy,
         )
     }
+
+    /// Whether `p` lies inside; like [`RectI::contains`] the right and bottom edges are outside.
+    pub fn contains(&self, p: PointF) -> bool {
+        p.x >= self.left && p.x < self.right && p.y >= self.top && p.y < self.bottom
+    }
+
+    /// Grows the rectangle by `d` on every side (shrinks it for a negative `d`).
+    pub fn inflate(&self, d: f32) -> Self {
+        Self::new(self.left - d, self.top - d, self.right + d, self.bottom + d)
+    }
 }
 
 /// The part of the selection a mouse press grabs.
@@ -210,6 +220,8 @@ pub enum CursorKind {
     SizeNWSE,
     SizeNESW,
     Text,
+    /// Over something that can be picked up.
+    Hand,
 }
 
 impl Handle {
@@ -379,6 +391,16 @@ mod tests {
         assert!(r.contains(PointI::new(0, 0)));
         assert!(r.contains(PointI::new(9, 9)));
         assert!(!r.contains(PointI::new(10, 5)));
+    }
+
+    #[test]
+    fn float_rect_contains_is_half_open_and_inflates() {
+        let r = RectF::new(0.0, 0.0, 10.0, 10.0);
+        assert!(r.contains(PointF::new(0.0, 0.0)));
+        assert!(r.contains(PointF::new(9.9, 9.9)));
+        assert!(!r.contains(PointF::new(10.0, 5.0)));
+        assert!(!r.contains(PointF::new(5.0, -0.1)));
+        assert_eq!(r.inflate(2.0), RectF::new(-2.0, -2.0, 12.0, 12.0));
     }
 
     #[test]

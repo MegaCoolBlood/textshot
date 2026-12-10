@@ -6,7 +6,7 @@ use crate::geometry::{PointF, RectF};
 /// The tools shown in the toolbar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tool {
-    /// Move/resize the selection.
+    /// Move/resize the selection and move annotations.
     Select,
     Rect,
     Block,
@@ -100,10 +100,36 @@ pub enum Shape {
     },
     Free(Vec<PointF>),
     Text {
+        /// Top-left corner of the text.
         pos: PointF,
         text: String,
         font: FontSpec,
+        /// Width and height of the laid-out text, measured by the renderer when the text was
+        /// typed; it lets hit-testing and bounds work without a text engine.
+        size: (f32, f32),
     },
+}
+
+impl Shape {
+    /// Moves the shape by `(dx, dy)` pixels.
+    pub fn translate(&mut self, dx: f32, dy: f32) {
+        match self {
+            Shape::Rect(r) | Shape::Block(r) => *r = r.translate(dx, dy),
+            Shape::Blur { rect, .. } | Shape::Pixelate { rect, .. } => {
+                *rect = rect.translate(dx, dy);
+            }
+            Shape::Line { a, b } | Shape::Arrow { a, b } => {
+                *a = a.translate(dx, dy);
+                *b = b.translate(dx, dy);
+            }
+            Shape::Free(points) => {
+                for p in points {
+                    *p = p.translate(dx, dy);
+                }
+            }
+            Shape::Text { pos, .. } => *pos = pos.translate(dx, dy),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -114,11 +140,74 @@ pub struct Annotation {
     pub style: Style,
 }
 
+impl Annotation {
+    /// The rectangle covering everything the annotation draws, including the pen width.
+    pub fn bounds(&self) -> RectF {
+        let pad = self.style.width / 2.0;
+        match &self.shape {
+            Shape::Rect(r) => RectF::new(r.left - pad, r.top - pad, r.right + pad, r.bottom + pad),
+            Shape::Block(r) => *r,
+            Shape::Blur { rect, .. } | Shape::Pixelate { rect, .. } => *rect,
+            Shape::Line { a, b } => points_bounds(&[*a, *b], pad),
+            Shape::Arrow { a, b } => match arrow_outline(*a, *b, self.style.width) {
+                Some(outline) => points_bounds(&outline, 0.0),
+                None => points_bounds(&[*a, *b], pad),
+            },
+            Shape::Free(points) => points_bounds(points, pad),
+            Shape::Text { pos, size, .. } => {
+                RectF::new(pos.x, pos.y, pos.x + size.0, pos.y + size.1)
+            }
+        }
+    }
+}
+
+/// The smallest rectangle around `points`, grown by `pad` on every side.
+fn points_bounds(points: &[PointF], pad: f32) -> RectF {
+    let first = points.first().copied().unwrap_or_default();
+    let (mut l, mut t, mut r, mut b) = (first.x, first.y, first.x, first.y);
+    for p in points {
+        l = l.min(p.x);
+        t = t.min(p.y);
+        r = r.max(p.x);
+        b = b.max(p.y);
+    }
+    RectF::new(l - pad, t - pad, r + pad, b + pad)
+}
+
+/// A move of one annotation, as it is remembered for undo and redo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Move {
+    id: u64,
+    dx: f32,
+    dy: f32,
+    /// Made with the keyboard: further nudges of the same annotation join this step.
+    nudge: bool,
+}
+
+/// What undo can take back.
+#[derive(Debug)]
+enum Undoable {
+    /// An annotation was appended; it is the last one.
+    Added,
+    Moved(Move),
+}
+
+/// What redo can bring back.
+#[derive(Debug)]
+enum Redoable {
+    Removed(Annotation),
+    Moved(Move),
+}
+
 /// The list of committed annotations with undo and redo.
+///
+/// Adding an annotation and moving one are separate undo steps. Annotations keep their order
+/// (and therefore what covers what) when they are moved.
 #[derive(Debug, Default)]
 pub struct Document {
     items: Vec<Annotation>,
-    redo: Vec<Annotation>,
+    undo: Vec<Undoable>,
+    redo: Vec<Redoable>,
     next_id: u64,
 }
 
@@ -131,12 +220,17 @@ impl Document {
         &self.items
     }
 
+    /// The annotation with `id`, if it is part of the document.
+    pub fn get(&self, id: u64) -> Option<&Annotation> {
+        self.items.iter().find(|a| a.id == id)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.items.is_empty()
+        !self.undo.is_empty()
     }
 
     pub fn can_redo(&self) -> bool {
@@ -148,14 +242,83 @@ impl Document {
         self.next_id += 1;
         let id = self.next_id;
         self.items.push(Annotation { id, shape, style });
+        self.undo.push(Undoable::Added);
         self.redo.clear();
         id
     }
 
-    pub fn undo(&mut self) -> bool {
-        match self.items.pop() {
+    fn shift(&mut self, id: u64, dx: f32, dy: f32) -> bool {
+        match self.items.iter_mut().find(|a| a.id == id) {
             Some(a) => {
-                self.redo.push(a);
+                a.shape.translate(dx, dy);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Moves an annotation as one undo step. Returns `false` if nothing moved.
+    pub fn translate(&mut self, id: u64, dx: f32, dy: f32) -> bool {
+        if !self.translate_live(id, dx, dy) {
+            return false;
+        }
+        self.record_translation(id, dx, dy);
+        true
+    }
+
+    /// Moves an annotation by one keyboard nudge. Successive nudges of the same annotation
+    /// are a single undo step, so holding an arrow key does not fill the history.
+    pub fn nudge(&mut self, id: u64, dx: f32, dy: f32) -> bool {
+        if !self.translate_live(id, dx, dy) {
+            return false;
+        }
+        self.redo.clear();
+        match self.undo.last_mut() {
+            Some(Undoable::Moved(m)) if m.nudge && m.id == id => {
+                m.dx += dx;
+                m.dy += dy;
+            }
+            _ => self.undo.push(Undoable::Moved(Move {
+                id,
+                dx,
+                dy,
+                nudge: true,
+            })),
+        }
+        true
+    }
+
+    /// Moves an annotation without touching the history, for the feedback while it is dragged.
+    /// Once the drag is over, [`Document::record_translation`] makes the total one undo step.
+    pub fn translate_live(&mut self, id: u64, dx: f32, dy: f32) -> bool {
+        (dx != 0.0 || dy != 0.0) && self.shift(id, dx, dy)
+    }
+
+    /// Remembers that the annotation was moved by `(dx, dy)` in total (with
+    /// [`Document::translate_live`]) as one undo step.
+    pub fn record_translation(&mut self, id: u64, dx: f32, dy: f32) {
+        if (dx != 0.0 || dy != 0.0) && self.get(id).is_some() {
+            self.undo.push(Undoable::Moved(Move {
+                id,
+                dx,
+                dy,
+                nudge: false,
+            }));
+            self.redo.clear();
+        }
+    }
+
+    pub fn undo(&mut self) -> bool {
+        match self.undo.pop() {
+            Some(Undoable::Added) => {
+                if let Some(a) = self.items.pop() {
+                    self.redo.push(Redoable::Removed(a));
+                }
+                true
+            }
+            Some(Undoable::Moved(m)) => {
+                self.shift(m.id, -m.dx, -m.dy);
+                self.redo.push(Redoable::Moved(m));
                 true
             }
             None => false,
@@ -164,8 +327,14 @@ impl Document {
 
     pub fn redo(&mut self) -> bool {
         match self.redo.pop() {
-            Some(a) => {
+            Some(Redoable::Removed(a)) => {
                 self.items.push(a);
+                self.undo.push(Undoable::Added);
+                true
+            }
+            Some(Redoable::Moved(m)) => {
+                self.shift(m.id, m.dx, m.dy);
+                self.undo.push(Undoable::Moved(m));
                 true
             }
             None => false,
@@ -174,6 +343,7 @@ impl Document {
 
     pub fn clear(&mut self) {
         self.items.clear();
+        self.undo.clear();
         self.redo.clear();
     }
 }
@@ -427,6 +597,282 @@ mod tests {
         d.undo();
         let b = d.push(rect_shape(), style());
         assert!(b > a);
+    }
+
+    fn first_rect(d: &Document, id: u64) -> RectF {
+        match d.get(id).map(|a| &a.shape) {
+            Some(Shape::Rect(r)) => *r,
+            other => panic!("no rectangle with id {id}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn every_shape_moves_with_translate() {
+        let (dx, dy) = (5.0, -3.0);
+        let p = |x: f32, y: f32| PointF::new(x, y);
+        let mut shapes = vec![
+            (rect_shape(), Shape::Rect(RectF::new(5.0, -3.0, 15.0, 7.0))),
+            (
+                Shape::Block(RectF::new(1.0, 1.0, 2.0, 2.0)),
+                Shape::Block(RectF::new(6.0, -2.0, 7.0, -1.0)),
+            ),
+            (
+                Shape::Blur {
+                    rect: RectF::new(1.0, 1.0, 2.0, 2.0),
+                    radius: 4.0,
+                },
+                Shape::Blur {
+                    rect: RectF::new(6.0, -2.0, 7.0, -1.0),
+                    radius: 4.0,
+                },
+            ),
+            (
+                Shape::Pixelate {
+                    rect: RectF::new(1.0, 1.0, 2.0, 2.0),
+                    block: 4.0,
+                },
+                Shape::Pixelate {
+                    rect: RectF::new(6.0, -2.0, 7.0, -1.0),
+                    block: 4.0,
+                },
+            ),
+            (
+                Shape::Line {
+                    a: p(0.0, 0.0),
+                    b: p(1.0, 1.0),
+                },
+                Shape::Line {
+                    a: p(5.0, -3.0),
+                    b: p(6.0, -2.0),
+                },
+            ),
+            (
+                Shape::Arrow {
+                    a: p(0.0, 0.0),
+                    b: p(1.0, 1.0),
+                },
+                Shape::Arrow {
+                    a: p(5.0, -3.0),
+                    b: p(6.0, -2.0),
+                },
+            ),
+            (
+                Shape::Free(vec![p(0.0, 0.0), p(2.0, 2.0)]),
+                Shape::Free(vec![p(5.0, -3.0), p(7.0, -1.0)]),
+            ),
+            (
+                Shape::Text {
+                    pos: p(10.0, 10.0),
+                    text: "hi".into(),
+                    font: FontSpec::default(),
+                    size: (20.0, 10.0),
+                },
+                Shape::Text {
+                    pos: p(15.0, 7.0),
+                    text: "hi".into(),
+                    font: FontSpec::default(),
+                    size: (20.0, 10.0),
+                },
+            ),
+        ];
+        for (shape, expected) in &mut shapes {
+            shape.translate(dx, dy);
+            assert_eq!(shape, expected);
+        }
+    }
+
+    #[test]
+    fn moving_is_an_undoable_step_and_keeps_the_order() {
+        let mut d = Document::new();
+        let a = d.push(rect_shape(), style());
+        let b = d.push(rect_shape(), style());
+        assert!(d.translate(a, 7.0, 2.0));
+        assert_eq!(first_rect(&d, a), RectF::new(7.0, 2.0, 17.0, 12.0));
+        assert_eq!(first_rect(&d, b), RectF::new(0.0, 0.0, 10.0, 10.0));
+        assert_eq!(
+            d.items().iter().map(|x| x.id).collect::<Vec<_>>(),
+            vec![a, b]
+        );
+
+        assert!(d.undo());
+        assert_eq!(first_rect(&d, a), RectF::new(0.0, 0.0, 10.0, 10.0));
+        assert_eq!(d.items().len(), 2, "the move was undone, not the drawing");
+        assert!(d.redo());
+        assert_eq!(first_rect(&d, a), RectF::new(7.0, 2.0, 17.0, 12.0));
+    }
+
+    #[test]
+    fn undoing_back_through_moves_and_drawings_restores_every_position() {
+        let mut d = Document::new();
+        let a = d.push(rect_shape(), style());
+        d.translate(a, 10.0, 0.0);
+        let b = d.push(rect_shape(), style());
+        d.translate(b, 0.0, 20.0);
+        d.translate(a, 1.0, 1.0);
+
+        assert!(d.undo() && d.undo());
+        assert_eq!(first_rect(&d, b), RectF::new(0.0, 0.0, 10.0, 10.0));
+        assert!(d.undo(), "removes the second drawing");
+        assert!(d.get(b).is_none());
+        assert_eq!(first_rect(&d, a), RectF::new(10.0, 0.0, 20.0, 10.0));
+
+        assert!(
+            d.redo(),
+            "brings the second drawing back where it was drawn"
+        );
+        assert_eq!(first_rect(&d, b), RectF::new(0.0, 0.0, 10.0, 10.0));
+        assert!(d.redo());
+        assert_eq!(first_rect(&d, b), RectF::new(0.0, 20.0, 10.0, 30.0));
+        assert!(d.redo());
+        assert_eq!(first_rect(&d, a), RectF::new(11.0, 1.0, 21.0, 11.0));
+        assert!(!d.redo());
+
+        while d.undo() {}
+        assert!(d.is_empty());
+        assert!(!d.can_undo());
+    }
+
+    #[test]
+    fn a_new_edit_clears_the_redo_steps_of_moves() {
+        let mut d = Document::new();
+        let a = d.push(rect_shape(), style());
+        d.translate(a, 4.0, 0.0);
+        d.undo();
+        assert!(d.can_redo());
+        d.translate(a, 0.0, 4.0);
+        assert!(!d.can_redo());
+        d.undo();
+        d.nudge(a, 1.0, 0.0);
+        assert!(!d.can_redo());
+    }
+
+    #[test]
+    fn moving_nothing_or_a_missing_annotation_changes_nothing() {
+        let mut d = Document::new();
+        let a = d.push(rect_shape(), style());
+        d.undo();
+        d.redo();
+        assert!(!d.translate(a, 0.0, 0.0));
+        assert!(!d.translate(99, 1.0, 1.0));
+        assert!(!d.nudge(99, 1.0, 1.0));
+        d.record_translation(99, 1.0, 1.0);
+        d.record_translation(a, 0.0, 0.0);
+        assert!(d.undo(), "only the drawing is in the history");
+        assert!(!d.can_undo());
+    }
+
+    #[test]
+    fn successive_nudges_of_one_annotation_are_one_step() {
+        let mut d = Document::new();
+        let a = d.push(rect_shape(), style());
+        let b = d.push(rect_shape(), style());
+        d.nudge(b, 1.0, 0.0);
+        d.nudge(b, 1.0, 0.0);
+        d.nudge(b, 0.0, 10.0);
+        assert_eq!(first_rect(&d, b), RectF::new(2.0, 10.0, 12.0, 20.0));
+        // Another annotation starts a new step, and so does a move with the mouse.
+        d.nudge(a, 5.0, 0.0);
+        d.translate(a, 0.0, 5.0);
+        d.nudge(a, 1.0, 0.0);
+
+        d.undo();
+        assert_eq!(first_rect(&d, a), RectF::new(5.0, 5.0, 15.0, 15.0));
+        d.undo();
+        d.undo();
+        assert_eq!(first_rect(&d, a), RectF::new(0.0, 0.0, 10.0, 10.0));
+        d.undo();
+        assert_eq!(first_rect(&d, b), RectF::new(0.0, 0.0, 10.0, 10.0));
+        assert!(d.redo());
+        assert_eq!(first_rect(&d, b), RectF::new(2.0, 10.0, 12.0, 20.0));
+    }
+
+    #[test]
+    fn a_live_drag_is_recorded_as_one_step() {
+        let mut d = Document::new();
+        let a = d.push(rect_shape(), style());
+        assert!(d.translate_live(a, 3.0, 0.0));
+        assert!(d.translate_live(a, 4.0, 1.0));
+        assert!(!d.translate_live(a, 0.0, 0.0));
+        d.record_translation(a, 7.0, 1.0);
+        assert_eq!(first_rect(&d, a), RectF::new(7.0, 1.0, 17.0, 11.0));
+        d.undo();
+        assert_eq!(first_rect(&d, a), RectF::new(0.0, 0.0, 10.0, 10.0));
+        assert!(d.can_undo(), "the drawing itself is still there to undo");
+    }
+
+    #[test]
+    fn bounds_include_the_pen_width() {
+        let a = |shape, width| Annotation {
+            id: 1,
+            shape,
+            style: Style {
+                color: Rgba::RED,
+                width,
+            },
+        };
+        let p = |x: f32, y: f32| PointF::new(x, y);
+        assert_eq!(
+            a(rect_shape(), 4.0).bounds(),
+            RectF::new(-2.0, -2.0, 12.0, 12.0)
+        );
+        assert_eq!(
+            a(Shape::Block(RectF::new(1.0, 2.0, 3.0, 4.0)), 4.0).bounds(),
+            RectF::new(1.0, 2.0, 3.0, 4.0)
+        );
+        assert_eq!(
+            a(
+                Shape::Line {
+                    a: p(10.0, 20.0),
+                    b: p(0.0, 30.0)
+                },
+                2.0
+            )
+            .bounds(),
+            RectF::new(-1.0, 19.0, 11.0, 31.0)
+        );
+        assert_eq!(
+            a(Shape::Free(vec![p(5.0, 5.0), p(1.0, 9.0)]), 2.0).bounds(),
+            RectF::new(0.0, 4.0, 6.0, 10.0)
+        );
+        assert_eq!(
+            a(
+                Shape::Text {
+                    pos: p(10.0, 10.0),
+                    text: "x".into(),
+                    font: FontSpec::default(),
+                    size: (30.0, 12.0),
+                },
+                1.0
+            )
+            .bounds(),
+            RectF::new(10.0, 10.0, 40.0, 22.0)
+        );
+        let arrow = a(
+            Shape::Arrow {
+                a: p(0.0, 0.0),
+                b: p(100.0, 0.0),
+            },
+            2.0,
+        )
+        .bounds();
+        assert_eq!((arrow.left, arrow.right), (0.0, 100.0));
+        assert!(
+            arrow.top < -4.0 && arrow.bottom > 4.0,
+            "the head is wider than the pen"
+        );
+        let dot = a(
+            Shape::Arrow {
+                a: p(3.0, 3.0),
+                b: p(3.0, 3.0),
+            },
+            2.0,
+        )
+        .bounds();
+        assert_eq!(dot, RectF::new(2.0, 2.0, 4.0, 4.0));
+        assert_eq!(
+            a(Shape::Free(Vec::new()), 2.0).bounds(),
+            RectF::new(-1.0, -1.0, 1.0, 1.0)
+        );
     }
 
     #[test]
