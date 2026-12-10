@@ -1,12 +1,12 @@
 //! Mouse and toolbar interaction of the overlay.
 
-use textshot_core::annotation::{AreaForm, Shape, Style, Tool};
+use textshot_core::annotation::{Annotation, AreaForm, Restyle, Shape, Style, Tool};
 use textshot_core::color::Rgba;
 use textshot_core::config::CaptureAction;
 use textshot_core::geometry::{CursorKind, PointF, PointI, RectI};
 use textshot_core::layers::PanelHit;
-use textshot_core::pick::{clamp_translation, duplicate_offset, pick, MoveDrag};
-use textshot_core::reshape::{self, Anchor, ReshapeDrag};
+use textshot_core::pick::{duplicate_offset, pick, MoveDrag};
+use textshot_core::reshape::{self, Anchor, ReshapeDrag, RotationDrag, RotationHandle};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, VK_CONTROL, VK_SHIFT,
 };
@@ -25,7 +25,7 @@ const HANDLE_REACH: f32 = 6.0;
 const DUPLICATE_OFFSET: f32 = 10.0;
 
 /// What the pressed mouse button is doing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Press {
     None,
     /// Dragging the selection.
@@ -36,6 +36,8 @@ pub enum Press {
     Move,
     /// Dragging a handle of an annotation to change its shape.
     Reshape,
+    /// Dragging the round rotation grip.
+    Rotate(RotationDrag),
     /// Pressed on a toolbar button; it fires on release over the same button.
     Button(Button),
     Slider(Slider),
@@ -121,7 +123,7 @@ impl Overlay {
         if matches!(self.press, Press::Layer(_)) {
             return CursorKind::Arrow;
         }
-        if self.press == Press::Move {
+        if self.press == Press::Move || matches!(self.press, Press::Rotate(_)) {
             return CursorKind::Hand;
         }
         if let (Press::Reshape, Some(drag)) = (self.press, &self.reshape) {
@@ -134,6 +136,9 @@ impl Overlay {
         }) || self.layers_layout().is_some_and(|l| l.rect.contains(p));
         if over_ui {
             return CursorKind::Arrow;
+        }
+        if self.rotation_hit(p).is_some() {
+            return CursorKind::Hand;
         }
         if let Some((_, anchor)) = self.anchor_hit(p) {
             return anchor.cursor;
@@ -155,9 +160,9 @@ impl Overlay {
         self.selected.filter(|id| self.doc.get(*id).is_some())
     }
 
-    /// The topmost annotation under `p` inside the selection.
+    /// The capture crops the final image, but drawings in the dimmed margin remain pickable.
     fn annotation_at(&self, p: PointI) -> Option<u64> {
-        let area = self.selection.rect().filter(|a| a.contains(p))?;
+        let area = self.selection.rect()?;
         let tolerance = GRAB_TOLERANCE * self.monitor_of(&area).1;
         let at = PointF::new(p.x as f32 + 0.5, p.y as f32 + 0.5);
         pick(self.doc.items(), at, tolerance)
@@ -169,7 +174,7 @@ impl Overlay {
     }
 
     fn ctrl_constrains(&self) -> bool {
-        self.effective_tool().is_area() && self.area_form != AreaForm::Triangle
+        self.effective_tool().is_area() && !matches!(self.area_form, AreaForm::Triangle(_))
     }
 
     /// The annotation a press at `p` would pick up.
@@ -186,11 +191,34 @@ impl Overlay {
         if !self.can_grab() {
             return None;
         }
+
         let id = self.selected_annotation()?;
         let annotation = self.doc.get(id)?;
         let reach = HANDLE_REACH * self.monitor_of(&self.selection.rect()?).1;
         let at = PointF::new(p.x as f32 + 0.5, p.y as f32 + 0.5);
         reshape::anchor_at(annotation, at, reach).map(|anchor| (id, anchor))
+    }
+
+    pub(super) fn rotation_handle(&self) -> Option<RotationHandle> {
+        let a = self.doc.get(self.selected_annotation()?)?;
+        let scale = self.monitor_of(&self.selection.rect()?).1;
+        Some(RotationHandle::new(a, scale))
+    }
+
+    fn rotation_hit(&self, p: PointI) -> Option<&Annotation> {
+        if !self.rotation_handle()?.hits(p.to_f()) {
+            return None;
+        }
+        self.doc.get(self.selected_annotation()?)
+    }
+
+    fn drag_rotation(&mut self, drag: RotationDrag, p: PointI) {
+        if let Some(angle) = drag
+            .angle_at(p.to_f())
+            .filter(|v| Some(*v) != self.picked_value(Slider::Rotation))
+        {
+            self.restyle_picked(&Restyle::Rotation(angle));
+        }
     }
 
     fn is_text(&self, id: u64) -> bool {
@@ -227,13 +255,7 @@ impl Overlay {
 
     /// Picks the annotation `id` up for dragging; `p` is where the pointer grabbed it.
     fn begin_grab(&mut self, id: u64, p: PointI) {
-        let Some(bounds) = self.doc.get(id).map(|a| a.bounds()) else {
-            return;
-        };
-        let Some(area) = self.selection.rect() else {
-            return;
-        };
-        self.grab = Some(MoveDrag::begin(id, bounds, area.to_f(), p));
+        self.grab = Some(MoveDrag::begin(id, p));
         self.selected = Some(id);
         self.press = Press::Move;
         self.capture_mouse();
@@ -269,13 +291,9 @@ impl Overlay {
         }
     }
 
-    /// Moves the picked annotation by `(dx, dy)` pixels, staying inside the selection.
+    /// Moves the picked annotation even when it is outside the capture.
     pub(super) fn nudge_annotation(&mut self, id: u64, dx: i32, dy: i32) {
-        let (Some(annotation), Some(area)) = (self.doc.get(id), self.selection.rect()) else {
-            return;
-        };
-        let (dx, dy) = clamp_translation(annotation.bounds(), dx as f32, dy as f32, area.to_f());
-        if self.doc.nudge(id, dx, dy) {
+        if self.doc.nudge(id, dx as f32, dy as f32) {
             self.stale = true;
             self.invalidate();
             log::debug!("moved annotation {id} by ({dx}, {dy}) with the keyboard");
@@ -301,8 +319,8 @@ impl Overlay {
         let Some(drag) = &self.reshape else {
             return;
         };
-        let shape = drag.shape_at(p, key_down(VK_SHIFT.0));
-        if self.doc.set_shape_live(drag.id(), shape) {
+        let (shape, form) = drag.geometry_at(p, key_down(VK_SHIFT.0));
+        if self.doc.set_geometry_live(drag.id(), shape, form) {
             self.stale = true;
             self.invalidate();
         }
@@ -455,6 +473,11 @@ impl Overlay {
 
         let area = self.selection.rect();
         let inside = area.is_some_and(|s| s.contains(p));
+        if let Some(a) = self.rotation_hit(p) {
+            self.press = Press::Rotate(RotationDrag::begin(a, p.to_f()));
+            self.capture_mouse();
+            return Step::handled(0);
+        }
         if let Some((id, anchor)) = self.anchor_hit(p) {
             self.begin_reshape(id, anchor.index, p);
             return Step::handled(0);
@@ -524,6 +547,7 @@ impl Overlay {
                 self.invalidate();
             }
             Press::Move => self.drag_annotation(p),
+            Press::Rotate(drag) => self.drag_rotation(drag, p),
             Press::Reshape => self.drag_reshape(p),
             Press::Slider(slider) => {
                 let value = self
@@ -575,6 +599,10 @@ impl Overlay {
                 self.finish_gesture();
             }
             Press::Move => self.drop_annotation(p),
+            Press::Rotate(drag) => {
+                self.drag_rotation(drag, p);
+                self.finish_restyle();
+            }
             Press::Reshape => self.drop_reshape(p),
             Press::Button(button) => {
                 let still_over = self

@@ -49,12 +49,12 @@ impl Tool {
 }
 
 /// Contour used by frame, fill, blur and pixelate tools.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum AreaForm {
     #[default]
     Rectangle,
     Oval,
-    Triangle,
+    Triangle(Triangle),
 }
 
 impl AreaForm {
@@ -62,8 +62,8 @@ impl AreaForm {
     pub fn next(self) -> Self {
         match self {
             Self::Rectangle => Self::Oval,
-            Self::Oval => Self::Triangle,
-            Self::Triangle => Self::Rectangle,
+            Self::Oval => Self::Triangle(Triangle::UPRIGHT),
+            Self::Triangle(_) => Self::Rectangle,
         }
     }
 
@@ -72,8 +72,43 @@ impl AreaForm {
         match self {
             Self::Rectangle => "Rectangle",
             Self::Oval => "Oval",
-            Self::Triangle => "Triangle",
+            Self::Triangle(_) => "Triangle",
         }
+    }
+}
+
+/// Vertices relative to the area's rectangle, so moving or copying the area moves all three.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Triangle([PointF; 3]);
+
+impl Triangle {
+    /// The initial triangle, pointing up.
+    pub const UPRIGHT: Self = Self([
+        PointF::new(0.5, 0.0),
+        PointF::new(1.0, 1.0),
+        PointF::new(0.0, 1.0),
+    ]);
+
+    /// Local pixel coordinates before applying the annotation's rotation.
+    pub fn vertices(self, rect: RectF) -> [PointF; 3] {
+        self.0.map(|p| {
+            PointF::new(
+                rect.left + rect.width() * p.x,
+                rect.top + rect.height() * p.y,
+            )
+        })
+    }
+
+    /// Refits the rectangle after editing a vertex. Collinear and coincident points stay editable.
+    pub(crate) fn fit(points: [PointF; 3]) -> (Self, RectF) {
+        let r = points_bounds(&points, 0.0);
+        let unit = |offset, extent| if extent == 0.0 { 0.5 } else { offset / extent };
+        (
+            Self(points.map(|p| {
+                PointF::new(unit(p.x - r.left, r.width()), unit(p.y - r.top, r.height()))
+            })),
+            r,
+        )
     }
 }
 
@@ -270,14 +305,20 @@ impl Annotation {
     /// kind of annotation (a pen width for a block, a font for a rectangle).
     pub fn restyled(&self, change: &Restyle) -> Option<Annotation> {
         let mut a = self.clone();
-        match (change, &mut a.shape) {
-            (Restyle::Rotation(degrees), _) => a.rotation = *degrees,
-            (Restyle::Color(color), _) if self.color().is_some() => a.style.color = *color,
-            (Restyle::Alpha(alpha), _) if self.color().is_some() => {
-                a.style.color = a.style.color.with_alpha(*alpha);
+        a.apply_style(change).then_some(a)
+    }
+
+    fn apply_style(&mut self, change: &Restyle) -> bool {
+        let colored = self.color().is_some();
+        let stroked = self.stroke_width().is_some();
+        match (change, &mut self.shape) {
+            (Restyle::Rotation(degrees), _) => self.rotation = *degrees,
+            (Restyle::Color(color), _) if colored => self.style.color = *color,
+            (Restyle::Alpha(alpha), _) if colored => {
+                self.style.color = self.style.color.with_alpha(*alpha);
             }
-            (Restyle::Width(width), _) if self.stroke_width().is_some() => {
-                a.style.width = *width;
+            (Restyle::Width(width), _) if stroked => {
+                self.style.width = *width;
             }
             (Restyle::BlurRadius(r), Shape::Blur { radius, .. }) => *radius = *r,
             (Restyle::PixelateBlock(b), Shape::Pixelate { block, .. }) => *block = *b,
@@ -291,11 +332,11 @@ impl Annotation {
             ) => {
                 *old_font = font.clone();
                 *old_size = *size;
-                a.style.color = *color;
+                self.style.color = *color;
             }
-            _ => return None,
+            _ => return false,
         }
-        Some(a)
+        true
     }
 }
 
@@ -507,8 +548,8 @@ impl Document {
         let Some(before) = self.get(id).cloned() else {
             return false;
         };
-        self.set_shape_live(id, shape);
         if let Some(a) = self.items.iter_mut().find(|a| a.id == id) {
+            a.shape = shape;
             a.style = style;
         }
         self.record_edit(before)
@@ -516,10 +557,11 @@ impl Document {
 
     /// Changes the shape of an annotation without touching the history, for the feedback
     /// while its points are dragged. [`Document::record_edit`] makes the result one undo step.
-    pub fn set_shape_live(&mut self, id: u64, shape: Shape) -> bool {
+    pub fn set_geometry_live(&mut self, id: u64, shape: Shape, form: AreaForm) -> bool {
         match self.items.iter_mut().find(|a| a.id == id) {
             Some(a) => {
                 a.shape = shape;
+                a.form = form;
                 true
             }
             None => false,
@@ -547,13 +589,7 @@ impl Document {
         let Some(slot) = self.items.iter_mut().find(|a| a.id == id) else {
             return false;
         };
-        match slot.restyled(change) {
-            Some(changed) => {
-                *slot = changed;
-                true
-            }
-            None => false,
-        }
+        slot.apply_style(change)
     }
 
     /// Applies a style change as one undo step. Returns `false` if the change means nothing
@@ -1281,9 +1317,17 @@ mod tests {
         let mut d = Document::new();
         let a = d.push(rect_shape(), style());
         let before = d.get(a).cloned().expect("a exists");
-        assert!(d.set_shape_live(a, Shape::Rect(RectF::new(0.0, 0.0, 20.0, 10.0))));
-        assert!(d.set_shape_live(a, Shape::Rect(RectF::new(0.0, 0.0, 30.0, 40.0))));
-        assert!(!d.set_shape_live(99, rect_shape()));
+        assert!(d.set_geometry_live(
+            a,
+            Shape::Rect(RectF::new(0.0, 0.0, 20.0, 10.0)),
+            AreaForm::Rectangle
+        ));
+        assert!(d.set_geometry_live(
+            a,
+            Shape::Rect(RectF::new(0.0, 0.0, 30.0, 40.0)),
+            AreaForm::Rectangle
+        ));
+        assert!(!d.set_geometry_live(99, rect_shape(), AreaForm::Rectangle));
         assert!(d.record_edit(before.clone()));
         assert_eq!(first_rect(&d, a), RectF::new(0.0, 0.0, 30.0, 40.0));
 
@@ -1294,7 +1338,7 @@ mod tests {
         assert_eq!(first_rect(&d, a), RectF::new(0.0, 0.0, 30.0, 40.0));
 
         // Dragging back to the start is not a change.
-        d.set_shape_live(a, rect_shape());
+        d.set_geometry_live(a, rect_shape(), AreaForm::Rectangle);
         let unchanged = d.get(a).cloned().expect("a exists");
         assert!(!d.record_edit(unchanged));
         assert!(!d.record_edit(Annotation { id: 99, ..before }));
@@ -1327,15 +1371,26 @@ mod tests {
         let id = d.push_with_form(
             Shape::Block(RectF::new(1.0, 2.0, 22.0, 14.0)),
             style(),
-            AreaForm::Triangle,
+            AreaForm::Triangle(Triangle::UPRIGHT),
         );
+        let before = d.get(id).unwrap().clone();
+        let (triangle, rect) = Triangle::fit([
+            PointF::new(-8.0, 7.0),
+            PointF::new(22.0, 14.0),
+            PointF::new(1.0, 14.0),
+        ]);
+        let edited = AreaForm::Triangle(triangle);
+        assert!(d.set_geometry_live(id, Shape::Block(rect), edited));
+        assert!(d.record_edit(before.clone()));
         assert!(d.restyle(id, &Restyle::Rotation(-37)));
         let copy = d.duplicate(id, 4.0, 5.0).unwrap();
         let copied = d.get(copy).unwrap().clone();
-        assert_eq!((copied.form, copied.rotation), (AreaForm::Triangle, -37));
+        assert_eq!((copied.form, copied.rotation), (edited, -37));
         assert!(d.undo() && d.undo());
         assert_eq!(d.get(id).unwrap().rotation, 0);
-        assert!(d.redo() && d.redo());
+        assert!(d.undo());
+        assert_eq!(d.get(id), Some(&before));
+        assert!(d.redo() && d.redo() && d.redo());
         assert_eq!(d.get(copy), Some(&copied));
     }
 

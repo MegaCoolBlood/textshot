@@ -1,5 +1,4 @@
-//! Moving annotations after they were drawn: finding the one under the pointer and keeping it
-//! inside the selection while it is dragged or nudged.
+//! Picking annotations and moving them independently of the capture rectangle.
 
 use crate::annotation::{arrow_geometry, Annotation, AreaForm, Shape};
 use crate::geometry::{PointF, PointI, RectF};
@@ -50,8 +49,8 @@ pub fn hits(a: &Annotation, p: PointF, tolerance: f32) -> bool {
                         inside(0.0)
                     }
                 }
-                AreaForm::Triangle => {
-                    let t = r.triangle();
+                AreaForm::Triangle(triangle) => {
+                    let t = triangle.vertices(*r);
                     if frame {
                         segment_distance(p, t[0], t[1])
                             .min(segment_distance(p, t[1], t[2]))
@@ -133,11 +132,11 @@ fn triangle_distance(p: PointF, t: [PointF; 3]) -> f32 {
         .min(segment_distance(p, t[2], t[0]))
 }
 
-/// Limits a move of `bounds` by `(dx, dy)` so that the result stays inside `area`.
+/// Limits the offset of a duplicate so it stays visible where possible.
 ///
 /// Each axis is handled on its own. An edge that is already outside `area` (the selection was
 /// made smaller after drawing) is not pulled back, but it cannot move further out either.
-pub fn clamp_translation(bounds: RectF, dx: f32, dy: f32, area: RectF) -> (f32, f32) {
+fn clamp_translation(bounds: RectF, dx: f32, dy: f32, area: RectF) -> (f32, f32) {
     let axis = |lo: f32, hi: f32, area_lo: f32, area_hi: f32, d: f32| {
         let min = if lo >= area_lo { area_lo - lo } else { 0.0 };
         let max = if hi <= area_hi { area_hi - hi } else { 0.0 };
@@ -168,20 +167,14 @@ pub fn duplicate_offset(bounds: RectF, offset: f32, area: RectF) -> (f32, f32) {
 #[derive(Clone, Copy, Debug)]
 pub struct MoveDrag {
     id: u64,
-    /// The bounds of the annotation when it was grabbed.
-    bounds: RectF,
-    /// The annotation may not leave this rectangle.
-    area: RectF,
     start: PointI,
     applied: (f32, f32),
 }
 
 impl MoveDrag {
-    pub fn begin(id: u64, bounds: RectF, area: RectF, start: PointI) -> MoveDrag {
+    pub fn begin(id: u64, start: PointI) -> MoveDrag {
         MoveDrag {
             id,
-            bounds,
-            area,
             start,
             applied: (0.0, 0.0),
         }
@@ -192,14 +185,9 @@ impl MoveDrag {
     }
 
     /// The pointer is at `p`: returns the step that brings the annotation there, `(0, 0)` if it
-    /// is already in place or cannot go further.
+    /// is already in place. The selection only crops the export, not the movement.
     pub fn update(&mut self, p: PointI) -> (f32, f32) {
-        let wanted = clamp_translation(
-            self.bounds,
-            (p.x - self.start.x) as f32,
-            (p.y - self.start.y) as f32,
-            self.area,
-        );
+        let wanted = ((p.x - self.start.x) as f32, (p.y - self.start.y) as f32);
         let step = (wanted.0 - self.applied.0, wanted.1 - self.applied.1);
         self.applied = wanted;
         step
@@ -214,7 +202,7 @@ impl MoveDrag {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::annotation::{FontSpec, Style};
+    use crate::annotation::{FontSpec, Style, Triangle};
     use crate::color::Rgba;
 
     fn annotation(id: u64, shape: Shape, width: f32) -> Annotation {
@@ -241,7 +229,7 @@ mod tests {
     #[test]
     fn shaped_frames_and_fills_are_picked_on_the_rotated_contour() {
         let r = rect(10.0, 30.0, 90.0, 70.0);
-        for form in [AreaForm::Oval, AreaForm::Triangle] {
+        for form in [AreaForm::Oval, AreaForm::Triangle(Triangle::UPRIGHT)] {
             for frame in [true, false] {
                 let mut a = annotation(
                     1,
@@ -423,8 +411,7 @@ mod tests {
 
     #[test]
     fn dragging_follows_the_pointer_in_steps() {
-        let area = rect(0.0, 0.0, 200.0, 100.0);
-        let mut drag = MoveDrag::begin(7, rect(10.0, 10.0, 30.0, 30.0), area, PointI::new(20, 20));
+        let mut drag = MoveDrag::begin(7, PointI::new(20, 20));
         assert_eq!(drag.id(), 7);
         assert_eq!(drag.update(PointI::new(20, 20)), (0.0, 0.0));
         assert_eq!(drag.update(PointI::new(25, 18)), (5.0, -2.0));
@@ -436,14 +423,11 @@ mod tests {
     }
 
     #[test]
-    fn dragging_stops_at_the_edge_of_the_area_and_comes_back_with_the_pointer() {
-        let area = rect(0.0, 0.0, 200.0, 100.0);
-        let mut drag = MoveDrag::begin(1, rect(10.0, 10.0, 30.0, 30.0), area, PointI::new(20, 20));
-        assert_eq!(drag.update(PointI::new(1000, 20)), (170.0, 0.0));
-        assert_eq!(drag.update(PointI::new(2000, 20)), (0.0, 0.0));
-        // The pointer is at 150 now, which asks for an offset of 130: the annotation follows
-        // again as soon as that is within its reach.
-        assert_eq!(drag.update(PointI::new(150, 20)), (-40.0, 0.0));
+    fn dragging_can_leave_the_capture_in_either_direction_and_come_back() {
+        let mut drag = MoveDrag::begin(1, PointI::new(20, 20));
+        assert_eq!(drag.update(PointI::new(1000, 20)), (980.0, 0.0));
+        assert_eq!(drag.update(PointI::new(-80, -110)), (-1080.0, -130.0));
+        assert_eq!(drag.update(PointI::new(150, 20)), (230.0, 130.0));
         assert_eq!(drag.total(), (130.0, 0.0));
     }
 
