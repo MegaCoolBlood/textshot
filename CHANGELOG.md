@@ -10,8 +10,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
   up, or press `Ctrl` + drag with any tool. A picked annotation gets a frame and handles:
   - Drag it to move it, or use the arrow keys (`Shift` = 10 px). `Esc` drops the pick first, then cancels.
   - Drag a handle to reshape it: the start or end point of a line or arrow (crosshair cursor; `Shift` =
-    horizontal/vertical), the corners and sides of a rectangle, block, blur, pixelate or free-hand drawing
-    (resize cursors).
+    horizontal/vertical), the corners and sides of a rectangle, block, blur, pixelate or free-hand drawing,
+    and the corners of text to resize its font (resize cursors).
   - `Delete` removes it, `Ctrl+D` adds a copy next to it (the copy is picked).
   - Texts are edited again with a double-click, `Enter` or a click with the text tool; a text that is emptied
     is deleted.

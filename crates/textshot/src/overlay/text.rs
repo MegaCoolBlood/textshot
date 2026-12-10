@@ -120,7 +120,8 @@ impl Overlay {
         });
         match (&session.editing, shape) {
             (None, Some(shape)) => {
-                self.doc.push(shape, style);
+                let id = self.doc.push(shape, style);
+                self.log_text_bounds(id);
             }
             (None, None) => {}
             (Some(original), shape) => {
@@ -130,6 +131,7 @@ impl Overlay {
                     Some(shape) => {
                         if self.doc.replace(original.id, shape, style) {
                             log::debug!("edited text of annotation {}", original.id);
+                            self.log_text_bounds(original.id);
                         }
                         if self.effective_tool() == Tool::Select {
                             self.selected = Some(original.id);
@@ -147,6 +149,20 @@ impl Overlay {
             }
         }
         self.invalidate();
+    }
+
+    fn log_text_bounds(&self, id: u64) {
+        let Some(annotation) = self.doc.get(id) else {
+            return;
+        };
+        let bounds = annotation.bounds();
+        log::debug!(
+            "text annotation {id} bounds {},{},{},{}",
+            bounds.left.floor() as i32,
+            bounds.top.floor() as i32,
+            bounds.right.ceil() as i32,
+            bounds.bottom.ceil() as i32
+        );
     }
 
     /// The size `text` takes in `font`, which is what the user has to aim at to move it.

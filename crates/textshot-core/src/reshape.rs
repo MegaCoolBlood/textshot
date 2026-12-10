@@ -33,7 +33,7 @@ pub struct Anchor {
 
 /// The points that can be dragged: both ends of a line or an arrow, the corners and sides of a
 /// rectangle, block, blur or pixelation, and the same eight around a free-hand stroke (which
-/// scales it). Text has none; it is edited by typing.
+/// scales it), and four corners around text (which scale its font).
 pub fn anchors(a: &Annotation) -> Vec<Anchor> {
     match &a.shape {
         Shape::Line { a, b } | Shape::Arrow { a, b } => [*a, *b]
@@ -49,8 +49,32 @@ pub fn anchors(a: &Annotation) -> Vec<Anchor> {
         Shape::Rect(r) | Shape::Block(r) => rect_anchors(*r),
         Shape::Blur { rect, .. } | Shape::Pixelate { rect, .. } => rect_anchors(*rect),
         Shape::Free(points) if !points.is_empty() => rect_anchors(points_bounds(points, 0.0)),
-        Shape::Free(_) | Shape::Text { .. } => Vec::new(),
+        Shape::Text { pos, size, .. } => {
+            corner_anchors(RectF::new(pos.x, pos.y, pos.x + size.0, pos.y + size.1))
+        }
+        Shape::Free(_) => Vec::new(),
     }
+}
+
+fn corner_anchors(r: RectF) -> Vec<Anchor> {
+    RECT_HANDLES[..4]
+        .iter()
+        .enumerate()
+        .map(|(index, handle)| {
+            let (x, y) = match handle {
+                Handle::NW => (r.left, r.top),
+                Handle::NE => (r.right, r.top),
+                Handle::SE => (r.right, r.bottom),
+                Handle::SW => (r.left, r.bottom),
+                Handle::N | Handle::E | Handle::S | Handle::W | Handle::Move => unreachable!(),
+            };
+            Anchor {
+                index,
+                pos: PointF::new(x, y),
+                cursor: handle.cursor(),
+            }
+        })
+        .collect()
 }
 
 fn rect_anchors(r: RectF) -> Vec<Anchor> {
@@ -155,7 +179,7 @@ impl ReshapeDrag {
             self.area.top,
             self.area.bottom,
         );
-        dragged(&self.original.shape, self.index, (dx, dy), shift)
+        dragged(&self.original.shape, self.index, (dx, dy), shift, self.area)
     }
 }
 
@@ -167,7 +191,7 @@ fn limit(d: i32, pos: f32, lo: f32, hi: f32) -> f32 {
     (d as f32).clamp(min, max)
 }
 
-fn dragged(shape: &Shape, index: usize, (dx, dy): (f32, f32), shift: bool) -> Shape {
+fn dragged(shape: &Shape, index: usize, (dx, dy): (f32, f32), shift: bool, area: RectF) -> Shape {
     if dx == 0.0 && dy == 0.0 {
         return shape.clone();
     }
@@ -195,7 +219,80 @@ fn dragged(shape: &Shape, index: usize, (dx, dy): (f32, f32), shift: bool) -> Sh
             let new = resized(old, index, dx, dy);
             Shape::Free(points.iter().map(|p| scaled(*p, old, new)).collect())
         }
-        Shape::Text { .. } => shape.clone(),
+        Shape::Text { .. } => resize_text(shape, index, (dx, dy), area),
+    }
+}
+
+fn resize_text(shape: &Shape, index: usize, (dx, dy): (f32, f32), area: RectF) -> Shape {
+    let Shape::Text {
+        pos,
+        text,
+        font,
+        size,
+    } = shape
+    else {
+        return shape.clone();
+    };
+    let (pos, size) = (*pos, *size);
+    let bounds = RectF::new(pos.x, pos.y, pos.x + size.0, pos.y + size.1);
+    let (moving, fixed) = match index {
+        0 => (
+            PointF::new(bounds.left, bounds.top),
+            PointF::new(bounds.right, bounds.bottom),
+        ),
+        1 => (
+            PointF::new(bounds.right, bounds.top),
+            PointF::new(bounds.left, bounds.bottom),
+        ),
+        2 => (
+            PointF::new(bounds.right, bounds.bottom),
+            PointF::new(bounds.left, bounds.top),
+        ),
+        3 => (
+            PointF::new(bounds.left, bounds.bottom),
+            PointF::new(bounds.right, bounds.top),
+        ),
+        _ => {
+            return shape.clone();
+        }
+    };
+    if size.0 <= 0.0 || size.1 <= 0.0 || font.size <= 0.0 {
+        return shape.clone();
+    }
+
+    let original_diagonal = moving.distance(fixed);
+    if original_diagonal == 0.0 {
+        return shape.clone();
+    }
+    let moved = moving.translate(dx, dy);
+    let requested = moved.distance(fixed) / original_diagonal;
+    let available_x = if moving.x < fixed.x {
+        fixed.x - area.left
+    } else {
+        area.right - fixed.x
+    };
+    let available_y = if moving.y < fixed.y {
+        fixed.y - area.top
+    } else {
+        area.bottom - fixed.y
+    };
+    let max_scale = (available_x / size.0).min(available_y / size.1);
+    if !max_scale.is_finite() || max_scale <= 0.0 {
+        return shape.clone();
+    }
+    let min_scale = (1.0 / font.size).min(max_scale);
+    let scale = requested.clamp(min_scale, max_scale);
+    let new_pos = PointF::new(
+        fixed.x + (pos.x - fixed.x) * scale,
+        fixed.y + (pos.y - fixed.y) * scale,
+    );
+    let mut new_font = font.clone();
+    new_font.size *= scale;
+    Shape::Text {
+        pos: new_pos,
+        text: text.to_string(),
+        font: new_font,
+        size: (size.0 * scale, size.1 * scale),
     }
 }
 
@@ -346,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn every_resizable_shape_has_anchors_and_text_has_none() {
+    fn every_resizable_shape_has_anchors_and_text_has_corner_anchors() {
         let r = RectF::new(0.0, 0.0, 50.0, 50.0);
         for shape in [
             Shape::Rect(r),
@@ -369,8 +466,59 @@ mod tests {
             font: FontSpec::default(),
             size: (10.0, 10.0),
         };
-        assert!(anchors(&annotation(text)).is_empty());
+        let text = annotation(text);
+        assert_eq!(
+            anchors(&text).iter().map(|a| a.index).collect::<Vec<_>>(),
+            vec![0, 1, 2, 3]
+        );
         assert!(anchors(&annotation(Shape::Free(Vec::new()))).is_empty());
+    }
+
+    #[test]
+    fn dragging_a_text_corner_scales_its_font_and_keeps_the_opposite_corner_fixed() {
+        let original = annotation(Shape::Text {
+            pos: pt(100.0, 100.0),
+            text: "Resize".into(),
+            font: FontSpec {
+                size: 20.0,
+                ..FontSpec::default()
+            },
+            size: (100.0, 30.0),
+        });
+        let resized = drag(&original, 2, (200, 130), (300, 230));
+        let Shape::Text {
+            pos, font, size, ..
+        } = resized
+        else {
+            panic!("text remains text");
+        };
+        let scale = (200.0_f32.hypot(130.0)) / (100.0_f32.hypot(30.0));
+        assert!((font.size - 20.0 * scale).abs() < 0.001);
+        assert!((size.0 - 100.0 * scale).abs() < 0.001);
+        assert!((size.1 - 30.0 * scale).abs() < 0.001);
+        assert_eq!(pos, pt(100.0, 100.0));
+    }
+
+    #[test]
+    fn text_resizing_stays_inside_the_selection() {
+        let original = annotation(Shape::Text {
+            pos: pt(10.0, 10.0),
+            text: "Resize".into(),
+            font: FontSpec {
+                size: 10.0,
+                ..FontSpec::default()
+            },
+            size: (20.0, 10.0),
+        });
+        let selection = RectF::new(0.0, 0.0, 100.0, 35.0);
+        let resized = ReshapeDrag::begin(original, 2, selection, PointI::new(30, 20))
+            .unwrap()
+            .shape_at(PointI::new(90, 35), false);
+        let Shape::Text { pos, size, .. } = resized else {
+            panic!("text remains text");
+        };
+        assert!(pos.x + size.0 <= selection.right);
+        assert!(pos.y + size.1 <= selection.bottom);
     }
 
     #[test]
@@ -575,15 +723,15 @@ mod tests {
     }
 
     #[test]
-    fn text_does_not_change() {
+    fn text_does_not_change_for_an_invalid_corner() {
         let text = Shape::Text {
             pos: pt(10.0, 10.0),
             text: "x".into(),
             font: FontSpec::default(),
             size: (10.0, 10.0),
         };
-        assert_eq!(dragged(&text, 0, (5.0, 5.0), false), text);
-        assert!(ReshapeDrag::begin(annotation(text), 0, area(), PointI::new(0, 0)).is_none());
+        assert_eq!(dragged(&text, 4, (5.0, 5.0), false, area()), text);
+        assert!(ReshapeDrag::begin(annotation(text), 4, area(), PointI::new(0, 0)).is_none());
     }
 
     #[test]
