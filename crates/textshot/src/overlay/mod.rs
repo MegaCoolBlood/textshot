@@ -4,6 +4,7 @@
 mod annot;
 mod flyout;
 mod interact;
+mod layers;
 mod paint;
 mod selection;
 mod text;
@@ -112,6 +113,8 @@ struct Overlay {
     reshape: Option<ReshapeDrag>,
     hover: Option<Button>,
     flyout_open: bool,
+    /// The list of drawings.
+    layers: layers::State,
     /// Bounds (overlay coordinates) and UI scale of every monitor.
     monitors: Vec<(RectI, f32)>,
 }
@@ -263,6 +266,7 @@ fn build(
         reshape: None,
         hover: None,
         flyout_open: false,
+        layers: layers::State::default(),
         monitors: monitors(origin),
     })
 }
@@ -475,6 +479,7 @@ impl Overlay {
 
     fn render(&mut self) -> Result<()> {
         self.sync_composite()?;
+        self.sync_layers();
         let sel = self.selection.rect();
         let label = sel.map(|s| {
             let anchor = if self.selection.is_dragging() {
@@ -504,7 +509,13 @@ impl Overlay {
 
         let layout = self.toolbar_layout();
         let flyout = layout.as_ref().and_then(|l| self.flyout_layout(l));
-        let tooltip = layout.as_ref().and_then(|l| self.tooltip(l));
+        let panel = self.layers_layout();
+        let tooltip = layout
+            .as_ref()
+            .and_then(|l| self.tooltip(l))
+            .or_else(|| panel.as_ref().and_then(|p| self.layers_tooltip(p)));
+        let hovered = panel.as_ref().and_then(|p| self.hovered_row_bounds(p));
+        let layers_view = panel.as_ref().map(|p| self.layers_view(p));
         let selected = self.selected_annotation().and_then(|id| self.doc.get(id));
         let highlight = selected.map(|a| a.bounds());
         let handles: Vec<PointF> = selected
@@ -519,6 +530,7 @@ impl Overlay {
             can_undo: self.doc.can_undo(),
             can_redo: self.doc.can_redo(),
             flyout_open: flyout.is_some(),
+            layers_open: self.layers.open,
         });
         let flyout_view = flyout.as_ref().map(|flyout| FlyoutView {
             flyout,
@@ -537,8 +549,10 @@ impl Overlay {
                 preview: preview.as_ref(),
                 caret,
                 highlight,
+                hovered,
                 handles: &handles,
                 toolbar,
+                layers: layers_view,
                 flyout: flyout_view,
                 tooltip,
             },
@@ -676,6 +690,10 @@ impl Overlay {
             }
             CaptureAction::EditText => {
                 self.edit_selected_text();
+                Step::handled(0)
+            }
+            CaptureAction::ToggleLayers => {
+                self.toggle_layers();
                 Step::handled(0)
             }
             _ if self.selection.rect().is_some() => Step::end(End::Action(action)),

@@ -15,6 +15,8 @@ mod common;
 use std::time::Duration;
 
 use common::*;
+use textshot_core::geometry::PointI;
+use textshot_core::layers::LayerButton;
 use windows::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_LBUTTONUP, WM_RBUTTONUP};
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -319,11 +321,23 @@ fn draw_block(
     from: (i32, i32),
     to: (i32, i32),
 ) {
-    for _ in 0..TABS_TO_BLOCK {
+    draw_shape(app, overlay, TABS_TO_BLOCK, from, to);
+}
+
+/// Draws with the tool that is `tabs` presses of Tab away from the Select tool, then goes back
+/// to the Select tool.
+fn draw_shape(
+    app: &Instance,
+    overlay: windows::Win32::Foundation::HWND,
+    tabs: usize,
+    from: (i32, i32),
+    to: (i32, i32),
+) {
+    for _ in 0..tabs {
         app.press_key(overlay, VK_TAB);
     }
     app.drag(overlay, from, to);
-    for _ in 0..TOOL_COUNT - TABS_TO_BLOCK {
+    for _ in 0..TOOL_COUNT - tabs {
         app.press_key(overlay, VK_TAB);
     }
 }
@@ -600,4 +614,213 @@ fn a_reshaped_annotation_is_exported_with_its_new_shape() {
         .filter(|(i, p)| **p != if block(i % 100, i / 100) { red } else { green })
         .count();
     assert_eq!(wrong, 0, "{wrong} pixels are not in the reshaped block");
+}
+
+/// Waits until the log has at least `count` lines with `text`.
+fn wait_for_log_count(app: &Instance, text: &str, count: usize) {
+    let found = wait_for(5 * SECOND, || (app.log_count(text) >= count).then_some(()));
+    assert!(
+        found.is_some(),
+        "fewer than {count} x `{text}` in the log after 5 s:\n{}",
+        app.log()
+    );
+}
+
+#[test]
+fn the_list_of_drawings_picks_and_deletes_drawings() {
+    let Some(desktop) = desktop() else { return };
+    let app = Instance::start(&desktop, &test_config());
+    let (left, top, _, _) = virtual_screen();
+
+    app.post_command(ID_CAPTURE);
+    let overlay = app.wait_for_overlay(5 * SECOND);
+    app.drag_selection(overlay, (left + 100, top + 100), (left + 299, top + 249));
+    for x in [150, 200] {
+        draw_block(
+            &app,
+            overlay,
+            (left + x, top + 150),
+            (left + x + 29, top + 169),
+        );
+    }
+
+    app.press_key(overlay, VK_L);
+    app.wait_for_log("list of drawings shown");
+    let panel = app.panel(2, 0);
+
+    // The frontmost drawing is the top row.
+    app.click(overlay, row_center(&panel, 0));
+    app.wait_for_log("picked annotation 2 in the list");
+    app.click(overlay, row_center(&panel, 1));
+    app.wait_for_log("picked annotation 1 in the list");
+
+    app.click(overlay, button_center(&panel, LayerButton::Delete));
+    app.wait_for_log("deleted annotation 1");
+    let panel = app.panel(1, 0);
+
+    // The close button hides the list, the key shows it again.
+    app.click(overlay, on_screen(panel.close.center()));
+    app.wait_for_log("list of drawings hidden");
+    app.press_key(overlay, VK_L);
+    wait_for_log_count(&app, "list of drawings shown", 2);
+    assert_eq!(app.log_count("moved annotation"), 0, "log:\n{}", app.log());
+    app.press_key(overlay, VK_ESCAPE);
+    app.cancel_overlay(overlay);
+}
+
+#[test]
+fn the_list_of_drawings_reorders_and_duplicates_drawings() {
+    let Some(desktop) = desktop() else { return };
+    let app = Instance::start(&desktop, &test_config());
+    let (left, top, _, _) = virtual_screen();
+
+    app.post_command(ID_CAPTURE);
+    let overlay = app.wait_for_overlay(5 * SECOND);
+    app.drag_selection(overlay, (left + 100, top + 100), (left + 299, top + 249));
+    for x in [150, 200] {
+        draw_block(
+            &app,
+            overlay,
+            (left + x, top + 150),
+            (left + x + 29, top + 169),
+        );
+    }
+    app.press_key(overlay, VK_L);
+    let panel = app.panel(2, 0);
+
+    // Drawing 1 is at the back. Moving it further back does nothing, so those buttons are
+    // disabled; the messages are handled in order, so the count is settled once the next
+    // reordering has been logged.
+    app.click(overlay, row_center(&panel, 1));
+    app.wait_for_log("picked annotation 1 in the list");
+    app.click(overlay, button_center(&panel, LayerButton::Lower));
+    app.click(overlay, button_center(&panel, LayerButton::ToBack));
+    app.click(overlay, button_center(&panel, LayerButton::ToFront));
+    app.wait_for_log("reordered annotation 1 from 0 to 1");
+    assert_eq!(
+        app.log_count("reordered annotation"),
+        1,
+        "log:\n{}",
+        app.log()
+    );
+
+    app.click(overlay, button_center(&panel, LayerButton::ToBack));
+    wait_for_log_count(&app, "reordered annotation 1 from 1 to 0", 1);
+    app.click(overlay, button_center(&panel, LayerButton::Raise));
+    wait_for_log_count(&app, "reordered annotation 1 from 0 to 1", 2);
+    app.click(overlay, button_center(&panel, LayerButton::Lower));
+    wait_for_log_count(&app, "reordered annotation 1 from 1 to 0", 2);
+
+    // Dragging the top row (drawing 2) below the last row sends it to the back.
+    let below = panel.row_rect(1).expect("row 1 is visible").bottom - 2;
+    let from = row_center(&panel, 0);
+    app.drag(overlay, from, (from.0, top + below));
+    app.wait_for_log("reordered annotation 2 from 1 to 0");
+
+    // The dragged drawing stays picked; the button duplicates it and the copy is on top.
+    app.click(overlay, button_center(&panel, LayerButton::Duplicate));
+    app.wait_for_log("duplicated annotation 2 as 3");
+    let panel = app.panel(3, 0);
+    app.click(overlay, row_center(&panel, 0));
+    app.wait_for_log("picked annotation 3 in the list");
+    app.press_key(overlay, VK_ESCAPE);
+    app.cancel_overlay(overlay);
+}
+
+#[test]
+fn a_long_list_of_drawings_scrolls_with_the_wheel_and_the_scrollbar() {
+    let Some(desktop) = desktop() else { return };
+    let app = Instance::start(&desktop, &test_config());
+    let (left, top, _, _) = virtual_screen();
+
+    app.post_command(ID_CAPTURE);
+    let overlay = app.wait_for_overlay(5 * SECOND);
+    app.drag_selection(overlay, (left + 100, top + 100), (left + 299, top + 249));
+    for i in 0..12 {
+        let (x, y) = (110 + (i % 6) * 30, 110 + (i / 6) * 40);
+        draw_block(
+            &app,
+            overlay,
+            (left + x, top + y),
+            (left + x + 19, top + y + 19),
+        );
+    }
+    app.press_key(overlay, VK_L);
+    let panel = app.panel(12, 0);
+    let last = 12 - panel.slots;
+    assert!(panel.thumb.is_some(), "12 drawings need a scrollbar");
+
+    // One notch scrolls three rows, but never past the last one.
+    app.wheel(overlay, on_screen(panel.list.center()), -1);
+    let panel = app.panel(12, 3.min(last));
+
+    // Dragging the thumb to the top of its track shows the first row again.
+    let (thumb, track) = (panel.thumb.unwrap(), panel.track.unwrap());
+    let start = thumb.center();
+    app.drag(
+        overlay,
+        on_screen(start),
+        on_screen(PointI::new(start.x, track.top)),
+    );
+    app.panel(12, 0);
+    app.cancel_overlay(overlay);
+}
+
+#[test]
+#[ignore = "replaces the clipboard content"]
+fn reordering_in_the_list_of_drawings_changes_the_exported_image() {
+    let Some(desktop) = desktop() else { return };
+    let mut cfg = test_config();
+    cfg.hotkeys.capture.screenshot_to_clipboard = "F2".parse().unwrap();
+    let app = Instance::start(&desktop, &cfg);
+
+    let (left, top, _, _) = virtual_screen();
+    let green = (12, 200, 99);
+    let red = (255, 0, 0);
+    let _swatch = Swatch::show((left + 100, top + 100, 300, 200), green);
+
+    // A red block, then a pixelated area over its right edge (the image starts at screen
+    // (150, 150)). Where the pixelation is in front, it mixes red and green; behind the block it
+    // has nothing to mix and the block stays sharp.
+    let export = |pixelation_to_back: bool| {
+        clear_clipboard();
+        app.post_command(ID_CAPTURE);
+        let overlay = app.wait_for_overlay(5 * SECOND);
+        app.drag_selection(overlay, (left + 150, top + 150), (left + 249, top + 229));
+        draw_block(
+            &app,
+            overlay,
+            (left + 172, top + 172),
+            (left + 206, top + 199),
+        );
+        draw_shape(
+            &app,
+            overlay,
+            TABS_TO_PIXELATE,
+            (left + 193, top + 183),
+            (left + 232, top + 222),
+        );
+        if pixelation_to_back {
+            app.press_key(overlay, VK_L);
+            let panel = app.panel(2, 0);
+            app.click(overlay, row_center(&panel, 0));
+            app.click(overlay, button_center(&panel, LayerButton::ToBack));
+            wait_for_log_count(&app, "reordered annotation 2 from 1 to 0", 1);
+        }
+        app.press_key(overlay, VK_F2);
+        let image = wait_for_clipboard_image(10 * SECOND)
+            .unwrap_or_else(|| panic!("no image on the clipboard:\n{}", app.log()));
+        assert!(app.overlay_is_gone(5 * SECOND));
+        let mixed = image.rgb.iter().filter(|p| **p != red && **p != green);
+        (
+            image.rgb.iter().filter(|p| **p == red).count(),
+            mixed.count(),
+        )
+    };
+
+    let (_, mixed_in_front) = export(false);
+    assert!(mixed_in_front > 0, "the pixelation should blur the edge");
+    let (red_pixels, mixed_behind) = export(true);
+    assert_eq!(mixed_behind, 0, "the block should be sharp in front");
+    assert!(red_pixels > 0, "the block is missing");
 }

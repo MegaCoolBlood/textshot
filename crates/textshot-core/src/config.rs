@@ -209,10 +209,11 @@ pub enum CaptureAction {
     DeleteAnnotation,
     DuplicateAnnotation,
     EditText,
+    ToggleLayers,
 }
 
 impl CaptureAction {
-    pub const ALL: [CaptureAction; 18] = [
+    pub const ALL: [CaptureAction; 19] = [
         CaptureAction::Cancel,
         CaptureAction::ChangeTool,
         CaptureAction::Undo,
@@ -231,6 +232,7 @@ impl CaptureAction {
         CaptureAction::DeleteAnnotation,
         CaptureAction::DuplicateAnnotation,
         CaptureAction::EditText,
+        CaptureAction::ToggleLayers,
     ];
 
     pub fn label(self) -> &'static str {
@@ -253,6 +255,7 @@ impl CaptureAction {
             CaptureAction::DeleteAnnotation => "Delete selected drawing",
             CaptureAction::DuplicateAnnotation => "Duplicate selected drawing",
             CaptureAction::EditText => "Edit selected text",
+            CaptureAction::ToggleLayers => "Show or hide the list of drawings",
         }
     }
 }
@@ -278,6 +281,7 @@ pub struct CaptureHotkeys {
     pub delete_annotation: Hotkey,
     pub duplicate_annotation: Hotkey,
     pub edit_text: Hotkey,
+    pub toggle_layers: Hotkey,
 }
 
 impl Default for CaptureHotkeys {
@@ -301,6 +305,7 @@ impl Default for CaptureHotkeys {
             delete_annotation: Hotkey::plain(hotkey::VK_DELETE),
             duplicate_annotation: Hotkey::ctrl(b'D'.into()),
             edit_text: Hotkey::plain(hotkey::VK_RETURN),
+            toggle_layers: Hotkey::plain(b'L'.into()),
         }
     }
 }
@@ -326,6 +331,7 @@ impl CaptureHotkeys {
             CaptureAction::DeleteAnnotation => self.delete_annotation,
             CaptureAction::DuplicateAnnotation => self.duplicate_annotation,
             CaptureAction::EditText => self.edit_text,
+            CaptureAction::ToggleLayers => self.toggle_layers,
         }
     }
 
@@ -349,6 +355,7 @@ impl CaptureHotkeys {
             CaptureAction::DeleteAnnotation => self.delete_annotation = hk,
             CaptureAction::DuplicateAnnotation => self.duplicate_annotation = hk,
             CaptureAction::EditText => self.edit_text = hk,
+            CaptureAction::ToggleLayers => self.toggle_layers = hk,
         }
     }
 
@@ -794,6 +801,16 @@ mod tests {
             k.action_for(0x71, Modifiers::NONE),
             Some(CaptureAction::DeleteAnnotation)
         );
+    }
+
+    #[test]
+    fn the_list_of_drawings_is_toggled_with_l_by_default() {
+        let k = CaptureHotkeys::default();
+        assert_eq!(
+            k.action_for(0x4C, Modifiers::NONE),
+            Some(CaptureAction::ToggleLayers)
+        );
+        assert_eq!(k.action_for(0x4C, Modifiers::CTRL), None);
     }
 
     #[test]

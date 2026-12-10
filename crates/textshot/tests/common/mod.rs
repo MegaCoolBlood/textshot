@@ -14,6 +14,8 @@ use std::sync::{Mutex, MutexGuard, Once, OnceLock};
 use std::time::{Duration, Instant};
 
 use textshot_core::config::Config;
+use textshot_core::geometry::PointI;
+use textshot_core::layers::{LayerButton, PanelLayout};
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CreateSolidBrush, UpdateWindow};
@@ -36,8 +38,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostMessageW, PostQuitMessage, RegisterClassExW, ShowWindow, TranslateMessage, GWL_EXSTYLE,
     MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOWNA,
     WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WNDCLASSEXW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 /// Message ids of the application (mirrors `app.rs` and `win/tray.rs`).
@@ -57,10 +59,13 @@ pub const VK_RETURN: usize = 0x0D;
 pub const VK_DELETE: usize = 0x2E;
 pub const VK_F2: usize = 0x71;
 pub const VK_F3: usize = 0x72;
+pub const VK_L: usize = 0x4C;
 /// Number of tools Tab cycles through (`Tool::ALL`).
 pub const TOOL_COUNT: usize = 9;
 /// Presses of Tab from the Select tool to the Block tool.
 pub const TABS_TO_BLOCK: usize = 2;
+/// Presses of Tab from the Select tool to the Pixelate tool.
+pub const TABS_TO_PIXELATE: usize = 4;
 /// Presses of Tab from the Select tool to the Text tool.
 pub const TABS_TO_TEXT: usize = 8;
 
@@ -213,6 +218,43 @@ fn client_point(p: (i32, i32)) -> isize {
     ((p.1 - top) << 16 | ((p.0 - left) & 0xFFFF)) as isize
 }
 
+/// A point in overlay coordinates (the top left of the virtual screen is 0, 0) as screen
+/// coordinates.
+pub fn on_screen(p: PointI) -> (i32, i32) {
+    let (left, top, _, _) = virtual_screen();
+    (p.x + left, p.y + top)
+}
+
+/// The center of a button of the list of drawings, in screen coordinates.
+pub fn button_center(panel: &PanelLayout, button: LayerButton) -> (i32, i32) {
+    let (_, rect) = panel
+        .buttons
+        .iter()
+        .find(|(b, _)| *b == button)
+        .expect("every button has a place");
+    on_screen(rect.center())
+}
+
+/// The center of a row of the list of drawings, in screen coordinates.
+pub fn row_center(panel: &PanelLayout, row: usize) -> (i32, i32) {
+    on_screen(panel.row_rect(row).expect("the row is visible").center())
+}
+
+/// Reads the list of drawings from a line of the log: its rectangle in overlay coordinates, the
+/// UI scale, the number of drawings and the first visible row.
+fn parse_panel(line: &str) -> Option<(PanelLayout, usize, usize)> {
+    let rest = line.split("list of drawings at ").nth(1)?;
+    let mut words = rest.split_whitespace();
+    let mut edges = words.next()?.split(',').map(|v| v.parse::<i32>().ok());
+    let (left, top) = (edges.next()??, edges.next()??);
+    let (right, bottom) = (edges.next()??, edges.next()??);
+    let scale: f32 = words.nth(1)?.parse().ok()?;
+    let total: usize = words.nth(1)?.parse().ok()?;
+    let first: usize = words.nth(3)?.parse().ok()?;
+    let rect = textshot_core::geometry::RectI::new(left, top, right, bottom);
+    Some((PanelLayout::at(rect, scale, total, first), total, first))
+}
+
 /// A running `textshot.exe` that is closed (and its files removed) when dropped.
 pub struct Instance {
     pub dir: PathBuf,
@@ -345,6 +387,35 @@ impl Instance {
     pub fn click(&self, overlay: HWND, at: (i32, i32)) {
         post(overlay, WM_LBUTTONDOWN, 1, client_point(at));
         post(overlay, WM_LBUTTONUP, 0, client_point(at));
+    }
+
+    /// Moves the pointer to `at` (screen coordinates) and turns the wheel by `notches`
+    /// (positive is away from the user).
+    pub fn wheel(&self, overlay: HWND, at: (i32, i32), notches: i32) {
+        post(overlay, WM_MOUSEMOVE, 0, client_point(at));
+        let delta = (notches * 120) as i16 as u16 as usize;
+        post(overlay, WM_MOUSEWHEEL, delta << 16, 0);
+    }
+
+    /// Waits until the overlay has logged the list of drawings showing `drawings` drawings from
+    /// row `first`, and returns its layout (overlay coordinates). Only the newest line counts, so
+    /// the answer is never the state before the last action.
+    pub fn panel(&self, drawings: usize, first: usize) -> PanelLayout {
+        let state = || {
+            let log = self.log();
+            let line = log
+                .lines()
+                .rev()
+                .find(|l| l.contains("list of drawings at "))?;
+            parse_panel(line).filter(|(_, total, f)| (*total, *f) == (drawings, first))
+        };
+        match wait_for(Duration::from_secs(5), state) {
+            Some((panel, _, _)) => panel,
+            None => panic!(
+                "no list of {drawings} drawings from row {first} in the log:\n{}",
+                self.log()
+            ),
+        }
     }
 
     /// A double-click at `at`, as Windows delivers it: down, up, double-click, up.

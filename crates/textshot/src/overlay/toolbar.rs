@@ -10,6 +10,8 @@ pub enum Button {
     Color,
     Font,
     Settings,
+    /// Shows or hides the list of drawings.
+    Layers,
     Undo,
     Redo,
     Action(CaptureAction),
@@ -30,6 +32,7 @@ impl Button {
             Button::Color => "Pen color",
             Button::Font => "Font",
             Button::Settings => "Transparency, blur, pen size",
+            Button::Layers => "List of drawings",
             Button::Undo => "Undo",
             Button::Redo => "Redo",
             Button::Action(CaptureAction::ScreenshotToClipboard) => "Copy screenshot",
@@ -47,6 +50,7 @@ impl Button {
     /// The keyboard shortcut that does the same, if the button has one.
     pub fn action(self) -> Option<CaptureAction> {
         match self {
+            Button::Layers => Some(CaptureAction::ToggleLayers),
             Button::Undo => Some(CaptureAction::Undo),
             Button::Redo => Some(CaptureAction::Redo),
             Button::Action(a) => Some(a),
@@ -71,6 +75,7 @@ const GROUPS: [&[Button]; 3] = [
         Button::Color,
         Button::Font,
         Button::Settings,
+        Button::Layers,
         Button::Undo,
         Button::Redo,
     ],
@@ -175,7 +180,7 @@ mod tests {
     #[test]
     fn has_every_button_once() {
         let l = Layout::new(&RectI::new(100, 100, 400, 300), &MONITOR, 1.0);
-        assert_eq!(l.buttons.len(), 21);
+        assert_eq!(l.buttons.len(), 22);
         for (i, (a, _)) in l.buttons.iter().enumerate() {
             assert!(
                 l.buttons[i + 1..].iter().all(|(b, _)| b != a),

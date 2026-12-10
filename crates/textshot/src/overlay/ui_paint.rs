@@ -5,14 +5,15 @@ use textshot_core::annotation::Tool;
 use textshot_core::color::Rgba;
 use textshot_core::config::CaptureAction;
 use textshot_core::geometry::RectI;
+use textshot_core::layers::{LayerButton, PanelHit, PanelLayout};
 use windows::core::w;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN,
     D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
-    D2D1_ROUNDED_RECT,
+    ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_ALIASED,
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
     IDWriteTextLayout, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -37,11 +38,36 @@ pub struct ToolbarView<'a> {
     pub can_undo: bool,
     pub can_redo: bool,
     pub flyout_open: bool,
+    pub layers_open: bool,
 }
 
 pub struct FlyoutView<'a> {
     pub flyout: &'a Flyout,
     pub values: [(Slider, i32); 4],
+}
+
+/// What a row of the list of drawings shows.
+pub struct RowView {
+    /// The row counted from the top of the list.
+    pub row: usize,
+    pub name: String,
+    pub tool: Tool,
+    /// The pen color, for drawings that have one.
+    pub color: Option<Rgba>,
+    pub selected: bool,
+}
+
+/// What the list of drawings shows.
+pub struct LayersView<'a> {
+    pub layout: &'a PanelLayout,
+    pub rows: Vec<RowView>,
+    pub hover: Option<PanelHit>,
+    pub pressed: Option<PanelHit>,
+    pub enabled: [bool; 6],
+    /// The height of the line that shows where a dragged row would land.
+    pub drop_line: Option<i32>,
+    /// The row being dragged.
+    pub dragged: Option<usize>,
 }
 
 pub struct Chrome {
@@ -310,6 +336,7 @@ impl Chrome {
             let active = match button {
                 Button::Tool(t) => *t == v.active,
                 Button::Settings => v.flyout_open,
+                Button::Layers => v.layers_open,
                 _ => false,
             };
             let disabled = (*button == Button::Undo && !v.can_undo)
@@ -351,55 +378,7 @@ impl Chrome {
         };
         self.set(fg);
         match button {
-            Button::Tool(Tool::Select) => {
-                c.polygon(
-                    &[
-                        (7.0, 4.0),
-                        (7.0, 18.0),
-                        (11.0, 14.5),
-                        (14.0, 20.0),
-                        (16.0, 19.0),
-                        (13.0, 13.5),
-                        (18.0, 13.0),
-                    ],
-                    false,
-                )?;
-            }
-            Button::Tool(Tool::Rect) => c.frame(4.0, 6.0, 20.0, 18.0),
-            Button::Tool(Tool::Block) => c.fill_rect(4.0, 6.0, 20.0, 18.0),
-            Button::Tool(Tool::Blur) => {
-                self.set(fg.with_alpha(fg.a / 2));
-                c.circle(9.0, 10.0, 5.5, true);
-                c.circle(15.0, 10.0, 5.5, true);
-                c.circle(12.0, 15.5, 5.5, true);
-            }
-            Button::Tool(Tool::Pixelate) => {
-                for row in 0..3 {
-                    for col in 0..3 {
-                        if (row + col) % 2 == 0 {
-                            let (x, y) = (4.5 + col as f32 * 5.0, 4.5 + row as f32 * 5.0);
-                            c.fill_rect(x, y, x + 5.0, y + 5.0);
-                        } else {
-                            self.set(fg.with_alpha(fg.a / 3));
-                            let (x, y) = (4.5 + col as f32 * 5.0, 4.5 + row as f32 * 5.0);
-                            c.fill_rect(x, y, x + 5.0, y + 5.0);
-                            self.set(fg);
-                        }
-                    }
-                }
-            }
-            Button::Tool(Tool::Line) => c.line((5.0, 19.0), (19.0, 5.0)),
-            Button::Tool(Tool::Arrow) => {
-                c.line((5.0, 19.0), (16.0, 8.0));
-                c.polygon(&[(20.0, 4.0), (11.5, 6.5), (17.5, 12.5)], true)?;
-            }
-            Button::Tool(Tool::Free) => {
-                c.curve((4.0, 17.0), (8.0, 4.0), (14.0, 20.0), (20.0, 7.0))?;
-            }
-            Button::Tool(Tool::Text) => {
-                c.line((5.0, 6.0), (19.0, 6.0));
-                c.line((12.0, 6.0), (12.0, 19.0));
-            }
+            Button::Tool(tool) => self.tool_icon(&c, tool, fg)?,
             Button::Color => {
                 self.set(Rgba::WHITE.with_alpha(fg.a));
                 c.circle(12.0, 12.0, 8.5, true);
@@ -427,6 +406,11 @@ impl Chrome {
                     c.circle(knob, y, 2.6, true);
                 }
             }
+            Button::Layers => {
+                c.polygon(&[(12.0, 3.0), (21.0, 8.0), (12.0, 13.0), (3.0, 8.0)], false)?;
+                c.polyline(&[(3.0, 12.0), (12.0, 17.0), (21.0, 12.0)])?;
+                c.polyline(&[(3.0, 16.0), (12.0, 21.0), (21.0, 16.0)])?;
+            }
             Button::Undo | Button::Redo => {
                 let mirror = |x: f32| if button == Button::Redo { 24.0 - x } else { x };
                 c.curve(
@@ -445,6 +429,63 @@ impl Chrome {
                 )?;
             }
             Button::Action(a) => self.action_icon(&c, a, fg)?,
+        }
+        Ok(())
+    }
+
+    /// The icon of a tool on the 24 x 24 grid of `c`, in the color `fg`.
+    fn tool_icon(&self, c: &Canvas, tool: Tool, fg: Rgba) -> Result<()> {
+        self.set(fg);
+        match tool {
+            Tool::Select => {
+                c.polygon(
+                    &[
+                        (7.0, 4.0),
+                        (7.0, 18.0),
+                        (11.0, 14.5),
+                        (14.0, 20.0),
+                        (16.0, 19.0),
+                        (13.0, 13.5),
+                        (18.0, 13.0),
+                    ],
+                    false,
+                )?;
+            }
+            Tool::Rect => c.frame(4.0, 6.0, 20.0, 18.0),
+            Tool::Block => c.fill_rect(4.0, 6.0, 20.0, 18.0),
+            Tool::Blur => {
+                self.set(fg.with_alpha(fg.a / 2));
+                c.circle(9.0, 10.0, 5.5, true);
+                c.circle(15.0, 10.0, 5.5, true);
+                c.circle(12.0, 15.5, 5.5, true);
+            }
+            Tool::Pixelate => {
+                for row in 0..3 {
+                    for col in 0..3 {
+                        if (row + col) % 2 == 0 {
+                            let (x, y) = (4.5 + col as f32 * 5.0, 4.5 + row as f32 * 5.0);
+                            c.fill_rect(x, y, x + 5.0, y + 5.0);
+                        } else {
+                            self.set(fg.with_alpha(fg.a / 3));
+                            let (x, y) = (4.5 + col as f32 * 5.0, 4.5 + row as f32 * 5.0);
+                            c.fill_rect(x, y, x + 5.0, y + 5.0);
+                            self.set(fg);
+                        }
+                    }
+                }
+            }
+            Tool::Line => c.line((5.0, 19.0), (19.0, 5.0)),
+            Tool::Arrow => {
+                c.line((5.0, 19.0), (16.0, 8.0));
+                c.polygon(&[(20.0, 4.0), (11.5, 6.5), (17.5, 12.5)], true)?;
+            }
+            Tool::Free => {
+                c.curve((4.0, 17.0), (8.0, 4.0), (14.0, 20.0), (20.0, 7.0))?;
+            }
+            Tool::Text => {
+                c.line((5.0, 6.0), (19.0, 6.0));
+                c.line((12.0, 6.0), (12.0, 19.0));
+            }
         }
         Ok(())
     }
@@ -577,6 +618,240 @@ impl Chrome {
                     &self.brush,
                 );
             }
+        }
+        Ok(())
+    }
+
+    fn dot(&self, gfx: &Gfx, cx: f32, cy: f32, radius: f32, c: Rgba) {
+        self.set(c);
+        // SAFETY: drawing between BeginDraw and EndDraw on the UI thread.
+        unsafe {
+            gfx.dc.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: v2(cx, cy),
+                    radiusX: radius,
+                    radiusY: radius,
+                },
+                &self.brush,
+            );
+        }
+    }
+
+    /// Draws `text` vertically centered in `r`, starting at the left end of `span` and cut off
+    /// at its right end.
+    fn clipped_text(
+        &self,
+        gfx: &Gfx,
+        text: &str,
+        size: f32,
+        span: (f32, f32),
+        r: RectI,
+        c: Rgba,
+    ) -> Result<()> {
+        let layout = self.layout(gfx, text, size, false)?;
+        let (_, h) = Self::text_size(&layout)?;
+        let clip = D2D_RECT_F {
+            left: span.0,
+            top: r.top as f32,
+            right: span.1,
+            bottom: r.bottom as f32,
+        };
+        // SAFETY: the push and pop are paired between BeginDraw and EndDraw on the UI thread.
+        unsafe {
+            gfx.dc
+                .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED)
+        };
+        self.text(
+            gfx,
+            &layout,
+            (span.0, r.top as f32 + (r.height() as f32 - h) / 2.0),
+            c,
+        );
+        // SAFETY: pairs with the push above.
+        unsafe { gfx.dc.PopAxisAlignedClip() };
+        Ok(())
+    }
+
+    /// The list of drawings.
+    pub fn draw_layers(&self, gfx: &Gfx, v: &LayersView) -> Result<()> {
+        let l = v.layout;
+        let s = l.scale;
+        self.rounded(gfx, l.rect, 8.0 * s, Rgba::new(43, 43, 43, 242));
+        self.outline(gfx, l.rect, 8.0 * s, Rgba::WHITE.with_alpha(45));
+
+        let title = self.layout(gfx, &format!("Drawings ({})", l.total), 13.0 * s, true)?;
+        let (_, h) = Self::text_size(&title)?;
+        let at = (
+            l.header.left as f32 + 12.0 * s,
+            l.header.top as f32 + (l.header.height() as f32 - h) / 2.0,
+        );
+        self.text(gfx, &title, at, ICON);
+        self.draw_layers_close(gfx, v)?;
+        let inset = (8.0 * s).round() as i32;
+        for y in [l.list.top, l.list.bottom] {
+            let line = RectI::new(l.rect.left + inset, y, l.rect.right - inset, y + 1);
+            self.rounded(gfx, line, 0.0, Rgba::WHITE.with_alpha(35));
+        }
+
+        if l.total == 0 {
+            let layout = self.layout(gfx, "No drawings yet", 12.5 * s, false)?;
+            let (w, h) = Self::text_size(&layout)?;
+            let at = (
+                l.list.left as f32 + (l.list.width() as f32 - w) / 2.0,
+                l.list.top as f32 + (l.row_height as f32 - h) / 2.0 + 4.0 * s,
+            );
+            self.text(gfx, &layout, at, ICON.with_alpha(140));
+        }
+        for row in &v.rows {
+            self.draw_layers_row(gfx, v, row)?;
+        }
+        if let (Some(track), Some(thumb)) = (l.track, l.thumb) {
+            let radius = 4.0 * s;
+            self.rounded(gfx, track, radius, Rgba::WHITE.with_alpha(20));
+            let strong =
+                v.hover == Some(PanelHit::Scrollbar) || v.pressed == Some(PanelHit::Scrollbar);
+            self.rounded(
+                gfx,
+                thumb,
+                radius,
+                Rgba::WHITE.with_alpha(if strong { 150 } else { 90 }),
+            );
+        }
+        if let Some(y) = v.drop_line {
+            let right = l.track.map_or(l.list.right, |t| t.left) - inset / 2;
+            let thick = (1.5 * s).round().max(1.0) as i32;
+            let line = RectI::new(l.list.left + inset / 2, y - thick, right, y + thick);
+            self.rounded(gfx, line, s, Rgba::new(130, 185, 255, 255));
+        }
+        self.draw_layers_footer(gfx, v)
+    }
+
+    fn draw_layers_close(&self, gfx: &Gfx, v: &LayersView) -> Result<()> {
+        let (l, close) = (v.layout, v.layout.close);
+        let s = l.scale;
+        if v.hover == Some(PanelHit::Close) {
+            self.rounded(gfx, close, 5.0 * s, Rgba::WHITE.with_alpha(32));
+        }
+        let c = Canvas {
+            gfx,
+            brush: &self.brush,
+            x: close.left as f32 + (close.width() as f32 - 24.0 * s) / 2.0,
+            y: close.top as f32 + (close.height() as f32 - 24.0 * s) / 2.0,
+            u: s,
+            stroke: 1.7 * s,
+        };
+        self.set(ICON);
+        c.line((7.0, 7.0), (17.0, 17.0));
+        c.line((17.0, 7.0), (7.0, 17.0));
+        Ok(())
+    }
+
+    fn draw_layers_row(&self, gfx: &Gfx, v: &LayersView, row: &RowView) -> Result<()> {
+        let l = v.layout;
+        let s = l.scale;
+        let Some(r) = l.row_rect(row.row) else {
+            return Ok(());
+        };
+        let faded = |c: Rgba| {
+            if v.dragged == Some(row.row) {
+                c.with_alpha(c.a / 2)
+            } else {
+                c
+            }
+        };
+        if row.selected {
+            self.rounded(gfx, r, 5.0 * s, faded(ACCENT));
+        } else if v.hover == Some(PanelHit::Row(row.row)) {
+            self.rounded(gfx, r, 5.0 * s, faded(Rgba::WHITE.with_alpha(24)));
+        }
+        let fg = faded(if row.selected { Rgba::WHITE } else { ICON });
+
+        let u = 0.7 * s;
+        let icon_left = r.left as f32 + 6.0 * s;
+        let icon = Canvas {
+            gfx,
+            brush: &self.brush,
+            x: icon_left,
+            y: r.top as f32 + (r.height() as f32 - 24.0 * u) / 2.0,
+            u,
+            stroke: 2.2 * u,
+        };
+        self.tool_icon(&icon, row.tool, fg)?;
+
+        let mut text_right = r.right as f32 - 8.0 * s;
+        if let Some(color) = row.color {
+            let (cx, cy) = (
+                r.right as f32 - 14.0 * s,
+                r.top as f32 + r.height() as f32 / 2.0,
+            );
+            self.dot(gfx, cx, cy, 7.0 * s, faded(Rgba::WHITE.with_alpha(210)));
+            self.dot(gfx, cx, cy, 5.5 * s, faded(color.with_alpha(255)));
+            text_right = cx - 10.0 * s;
+        }
+        let text_left = icon_left + 24.0 * u + 8.0 * s;
+        self.clipped_text(gfx, &row.name, 12.5 * s, (text_left, text_right), r, fg)
+    }
+
+    fn draw_layers_footer(&self, gfx: &Gfx, v: &LayersView) -> Result<()> {
+        let l = v.layout;
+        let s = l.scale;
+        for (button, r) in &l.buttons {
+            let enabled = v.enabled[LayerButton::ALL
+                .iter()
+                .position(|b| b == button)
+                .unwrap_or(0)];
+            let target = Some(PanelHit::Button(*button));
+            if enabled && (v.hover == target || v.pressed == target) {
+                let alpha = if v.pressed == target { 56 } else { 32 };
+                self.rounded(gfx, *r, 6.0 * s, Rgba::WHITE.with_alpha(alpha));
+            }
+            let fg = if enabled { ICON } else { ICON.with_alpha(80) };
+            let c = Canvas {
+                gfx,
+                brush: &self.brush,
+                x: r.left as f32 + (r.width() as f32 - 24.0 * s) / 2.0,
+                y: r.top as f32 + (r.height() as f32 - 24.0 * s) / 2.0,
+                u: s,
+                stroke: 1.7 * s,
+            };
+            self.set(fg);
+            match button {
+                LayerButton::ToFront => {
+                    c.line((6.0, 5.0), (18.0, 5.0));
+                    c.polyline(&[(7.0, 13.0), (12.0, 8.0), (17.0, 13.0)])?;
+                    c.line((12.0, 8.0), (12.0, 19.0));
+                }
+                LayerButton::Raise => {
+                    c.polyline(&[(7.0, 11.0), (12.0, 6.0), (17.0, 11.0)])?;
+                    c.line((12.0, 6.0), (12.0, 18.0));
+                }
+                LayerButton::Lower => {
+                    c.polyline(&[(7.0, 13.0), (12.0, 18.0), (17.0, 13.0)])?;
+                    c.line((12.0, 18.0), (12.0, 6.0));
+                }
+                LayerButton::ToBack => {
+                    c.line((6.0, 19.0), (18.0, 19.0));
+                    c.polyline(&[(7.0, 11.0), (12.0, 16.0), (17.0, 11.0)])?;
+                    c.line((12.0, 16.0), (12.0, 5.0));
+                }
+                LayerButton::Duplicate => {
+                    c.frame(9.0, 9.0, 19.0, 19.0);
+                    c.polyline(&[(6.0, 14.0), (6.0, 5.0), (14.0, 5.0)])?;
+                }
+                LayerButton::Delete => {
+                    c.line((5.0, 7.0), (19.0, 7.0));
+                    c.polyline(&[(10.0, 7.0), (10.0, 4.0), (14.0, 4.0), (14.0, 7.0)])?;
+                    c.polyline(&[(7.0, 7.0), (8.0, 20.0), (16.0, 20.0), (17.0, 7.0)])?;
+                }
+            }
+        }
+        // A thin line between the buttons that order the drawings and the ones that edit them.
+        if let (Some((_, before)), Some((_, after))) = (l.buttons.get(3), l.buttons.get(4)) {
+            let x = (before.right + after.left) / 2;
+            let half = (10.0 * s).round() as i32;
+            let mid = before.center().y;
+            let line = RectI::new(x, mid - half, x + 1, mid + half);
+            self.rounded(gfx, line, 0.0, Rgba::WHITE.with_alpha(45));
         }
         Ok(())
     }

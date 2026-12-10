@@ -4,6 +4,7 @@ use textshot_core::annotation::{Shape, Style, Tool};
 use textshot_core::color::Rgba;
 use textshot_core::config::CaptureAction;
 use textshot_core::geometry::{CursorKind, PointF, PointI, RectI};
+use textshot_core::layers::PanelHit;
 use textshot_core::pick::{clamp_translation, duplicate_offset, pick, MoveDrag};
 use textshot_core::reshape::{self, Anchor, ReshapeDrag};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -38,6 +39,8 @@ pub enum Press {
     /// Pressed on a toolbar button; it fires on release over the same button.
     Button(Button),
     Slider(Slider),
+    /// Pressed on a part of the list of drawings.
+    Layer(PanelHit),
     /// Pressed on something inert; nothing happens until release.
     Dead,
 }
@@ -72,7 +75,7 @@ impl Overlay {
     }
 
     /// Bounds and UI scale of the monitor under the middle of `r`.
-    fn monitor_of(&self, r: &RectI) -> (RectI, f32) {
+    pub(super) fn monitor_of(&self, r: &RectI) -> (RectI, f32) {
         let middle = r.center();
         self.monitors
             .iter()
@@ -101,6 +104,9 @@ impl Overlay {
     }
 
     pub(super) fn cursor_kind(&self) -> CursorKind {
+        if matches!(self.press, Press::Layer(_)) {
+            return CursorKind::Arrow;
+        }
         if self.press == Press::Move {
             return CursorKind::Hand;
         }
@@ -111,7 +117,7 @@ impl Overlay {
         let layout = self.toolbar_layout();
         let over_ui = layout.as_ref().is_some_and(|l| {
             l.rect.contains(p) || self.flyout_layout(l).is_some_and(|f| f.rect.contains(p))
-        });
+        }) || self.layers_layout().is_some_and(|l| l.rect.contains(p));
         if over_ui {
             return CursorKind::Arrow;
         }
@@ -418,6 +424,10 @@ impl Overlay {
             return Step::handled(0);
         }
 
+        if self.layers_press(p) {
+            return Step::handled(0);
+        }
+
         let area = self.selection.rect();
         let inside = area.is_some_and(|s| s.contains(p));
         if let Some((id, anchor)) = self.anchor_hit(p) {
@@ -494,8 +504,10 @@ impl Overlay {
                     self.set_slider(slider, v);
                 }
             }
+            Press::Layer(hit) => self.layers_drag(hit, p),
             Press::None | Press::Button(_) | Press::Dead => {}
         }
+        self.layers_hover(p);
         let hover = self
             .toolbar_layout()
             .and_then(|l| l.hit(p))
@@ -541,6 +553,7 @@ impl Overlay {
                     step = self.activate(button);
                 }
             }
+            Press::Layer(hit) => self.layers_release(hit, p),
             Press::Slider(_) | Press::Dead | Press::None => {}
         }
         self.invalidate();
@@ -564,6 +577,7 @@ impl Overlay {
                 return Step::modal(Modal::Font);
             }
             Button::Settings => self.flyout_open = !self.flyout_open,
+            Button::Layers => self.toggle_layers(),
             Button::Undo => self.undo(),
             Button::Redo => self.redo(),
             Button::Action(CaptureAction::Cancel) => return Step::end(End::Cancel),
@@ -572,7 +586,7 @@ impl Overlay {
         Step::handled(0)
     }
 
-    fn capture_mouse(&self) {
+    pub(super) fn capture_mouse(&self) {
         // SAFETY: capturing the mouse for our own window.
         unsafe {
             SetCapture(self.hwnd);
@@ -584,6 +598,8 @@ impl Overlay {
         if let Some(slider) = flyout.and_then(|f| f.slider_at(self.cursor)) {
             let step = if key_down(VK_SHIFT.0) { 5 } else { 1 };
             self.set_slider(slider, self.slider_value(slider) + notches * step);
+        } else {
+            self.layers_wheel(notches);
         }
         Step::handled(0)
     }
