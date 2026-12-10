@@ -23,6 +23,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
   row per drawing, the frontmost on top; each row has the tool icon, its name (a text shows its beginning) and its
   color. It is for drawings that are hard to hit or that lie on top of each other:
   - Click a row to pick that drawing (it gets the frame and handles); the list scrolls to the picked drawing.
+    A double-click on the row of a text edits the text.
   - The buttons below the list bring it to the front, one step forward or backward, or to the back, duplicate it
     or delete it. A button is greyed out when it would do nothing.
   - Drag a row to another place in the list to change the stacking order; a line shows where it will land.

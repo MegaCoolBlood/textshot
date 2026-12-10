@@ -462,12 +462,15 @@ impl Overlay {
         Step::handled(0)
     }
 
-    /// A double-click acts like two presses; on a text it also starts editing it.
+    /// A double-click acts like two presses; on a text, or on the row of a text in the list of
+    /// drawings, it also starts editing the text.
     pub(super) fn on_double_click(&mut self, p: PointI) -> Step {
         let step = self.on_button_down(p);
-        if self.press == Press::Move {
+        let on_row = matches!(self.press, Press::Layer(PanelHit::Row(_)));
+        if self.press == Press::Move || on_row {
             if let Some(id) = self.selected_annotation().filter(|id| self.is_text(*id)) {
                 self.grab = None;
+                self.end_row_press();
                 self.press = Press::None;
                 // SAFETY: releasing the capture taken on button down.
                 unsafe {

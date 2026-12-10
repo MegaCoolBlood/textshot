@@ -734,6 +734,48 @@ fn the_list_of_drawings_reorders_and_duplicates_drawings() {
 }
 
 #[test]
+fn a_text_is_edited_with_a_double_click_on_its_row_in_the_list_of_drawings() {
+    let Some(desktop) = desktop() else { return };
+    let app = Instance::start(&desktop, &test_config());
+    let (left, top, _, _) = virtual_screen();
+
+    app.post_command(ID_CAPTURE);
+    let overlay = app.wait_for_overlay(5 * SECOND);
+    app.drag_selection(overlay, (left + 100, top + 100), (left + 299, top + 249));
+    draw_block(
+        &app,
+        overlay,
+        (left + 200, top + 150),
+        (left + 229, top + 169),
+    );
+    for _ in 0..TABS_TO_TEXT {
+        app.press_key(overlay, VK_TAB);
+    }
+    app.click(overlay, (left + 150, top + 180));
+    app.type_text(overlay, "Hi");
+    app.press_key(overlay, VK_ESCAPE);
+    app.press_key(overlay, VK_TAB);
+
+    // The text (drawing 2) is in front, the block (drawing 1) behind it.
+    app.press_key(overlay, VK_L);
+    let panel = app.panel(2, 0);
+
+    // A double-click on the block only picks it: there is no text to edit.
+    app.double_click(overlay, row_center(&panel, 1));
+    app.wait_for_log("picked annotation 1 in the list");
+
+    // On the row of the text it opens the text again; "!" is added at its end.
+    app.double_click(overlay, row_center(&panel, 0));
+    app.type_text(overlay, "!");
+    app.press_key(overlay, VK_ESCAPE);
+    app.wait_for_log("edited text of annotation 2");
+    assert_eq!(app.log_count("edited text"), 1, "log:\n{}", app.log());
+
+    app.press_key(overlay, VK_ESCAPE);
+    app.cancel_overlay(overlay);
+}
+
+#[test]
 fn a_long_list_of_drawings_scrolls_with_the_wheel_and_the_scrollbar() {
     let Some(desktop) = desktop() else { return };
     let app = Instance::start(&desktop, &test_config());

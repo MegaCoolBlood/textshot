@@ -167,6 +167,11 @@ impl Overlay {
         log::debug!("picked annotation {id} in the list");
     }
 
+    /// Forgets a row that was pressed (a double-click turns the press into something else).
+    pub(super) fn end_row_press(&mut self) {
+        self.layers.drag = None;
+    }
+
     /// The pointer moved with the button held down on the list.
     pub(super) fn layers_drag(&mut self, hit: PanelHit, p: PointI) {
         let Some(panel) = self.layers_layout() else {
