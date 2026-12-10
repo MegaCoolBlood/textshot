@@ -60,6 +60,10 @@ pub const VK_DELETE: usize = 0x2E;
 pub const VK_F2: usize = 0x71;
 pub const VK_F3: usize = 0x72;
 pub const VK_L: usize = 0x4C;
+pub const VK_PRIOR: usize = 0x21;
+pub const VK_NEXT: usize = 0x22;
+pub const VK_END: usize = 0x23;
+pub const VK_HOME: usize = 0x24;
 /// Number of tools Tab cycles through (`Tool::ALL`).
 pub const TOOL_COUNT: usize = 9;
 /// Presses of Tab from the Select tool to the Block tool.

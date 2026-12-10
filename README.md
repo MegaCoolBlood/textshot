@@ -53,10 +53,13 @@ Feature checklist and original defaults: [docs/features.md](docs/features.md).
 | `Ctrl+D` | Duplicate the picked annotation |
 | `Enter` | Edit the picked text (double-click does the same) |
 | `L` | Show or hide the list of drawings |
+| `Home` / `PageUp` | Bring the picked annotation to the front / one step forward |
+| `PageDown` / `End` | Send the picked annotation one step backward / to the back |
 
 Pick an annotation with a click while the select tool is active (or `Ctrl` + click with any tool); drag the square
 handles that appear to reshape it. The list of drawings (toolbar button or `L`) picks a drawing by its row, changes
-its stacking order (buttons or drag a row) and duplicates or deletes it; a double-click on the row of a text edits it.
+its stacking order (buttons, hotkeys or drag a row) and duplicates or deletes it; a double-click on the row of a text
+edits it.
 
 All of them can be changed in the options dialog.
 

@@ -210,10 +210,14 @@ pub enum CaptureAction {
     DuplicateAnnotation,
     EditText,
     ToggleLayers,
+    BringToFront,
+    BringForward,
+    SendBackward,
+    SendToBack,
 }
 
 impl CaptureAction {
-    pub const ALL: [CaptureAction; 19] = [
+    pub const ALL: [CaptureAction; 23] = [
         CaptureAction::Cancel,
         CaptureAction::ChangeTool,
         CaptureAction::Undo,
@@ -233,6 +237,10 @@ impl CaptureAction {
         CaptureAction::DuplicateAnnotation,
         CaptureAction::EditText,
         CaptureAction::ToggleLayers,
+        CaptureAction::BringToFront,
+        CaptureAction::BringForward,
+        CaptureAction::SendBackward,
+        CaptureAction::SendToBack,
     ];
 
     pub fn label(self) -> &'static str {
@@ -256,6 +264,10 @@ impl CaptureAction {
             CaptureAction::DuplicateAnnotation => "Duplicate selected drawing",
             CaptureAction::EditText => "Edit selected text",
             CaptureAction::ToggleLayers => "Show or hide the list of drawings",
+            CaptureAction::BringToFront => "Bring selected drawing to front",
+            CaptureAction::BringForward => "Bring selected drawing forward",
+            CaptureAction::SendBackward => "Send selected drawing backward",
+            CaptureAction::SendToBack => "Send selected drawing to back",
         }
     }
 }
@@ -282,6 +294,10 @@ pub struct CaptureHotkeys {
     pub duplicate_annotation: Hotkey,
     pub edit_text: Hotkey,
     pub toggle_layers: Hotkey,
+    pub bring_to_front: Hotkey,
+    pub bring_forward: Hotkey,
+    pub send_backward: Hotkey,
+    pub send_to_back: Hotkey,
 }
 
 impl Default for CaptureHotkeys {
@@ -306,6 +322,10 @@ impl Default for CaptureHotkeys {
             duplicate_annotation: Hotkey::ctrl(b'D'.into()),
             edit_text: Hotkey::plain(hotkey::VK_RETURN),
             toggle_layers: Hotkey::plain(b'L'.into()),
+            bring_to_front: Hotkey::plain(hotkey::VK_HOME),
+            bring_forward: Hotkey::plain(hotkey::VK_PRIOR),
+            send_backward: Hotkey::plain(hotkey::VK_NEXT),
+            send_to_back: Hotkey::plain(hotkey::VK_END),
         }
     }
 }
@@ -332,6 +352,10 @@ impl CaptureHotkeys {
             CaptureAction::DuplicateAnnotation => self.duplicate_annotation,
             CaptureAction::EditText => self.edit_text,
             CaptureAction::ToggleLayers => self.toggle_layers,
+            CaptureAction::BringToFront => self.bring_to_front,
+            CaptureAction::BringForward => self.bring_forward,
+            CaptureAction::SendBackward => self.send_backward,
+            CaptureAction::SendToBack => self.send_to_back,
         }
     }
 
@@ -356,6 +380,10 @@ impl CaptureHotkeys {
             CaptureAction::DuplicateAnnotation => self.duplicate_annotation = hk,
             CaptureAction::EditText => self.edit_text = hk,
             CaptureAction::ToggleLayers => self.toggle_layers = hk,
+            CaptureAction::BringToFront => self.bring_to_front = hk,
+            CaptureAction::BringForward => self.bring_forward = hk,
+            CaptureAction::SendBackward => self.send_backward = hk,
+            CaptureAction::SendToBack => self.send_to_back = hk,
         }
     }
 
@@ -811,6 +839,28 @@ mod tests {
             Some(CaptureAction::ToggleLayers)
         );
         assert_eq!(k.action_for(0x4C, Modifiers::CTRL), None);
+    }
+
+    #[test]
+    fn the_stacking_order_is_changed_with_home_page_up_page_down_and_end_by_default() {
+        let k = CaptureHotkeys::default();
+        for (vk, action) in [
+            (hotkey::VK_HOME, CaptureAction::BringToFront),
+            (hotkey::VK_PRIOR, CaptureAction::BringForward),
+            (hotkey::VK_NEXT, CaptureAction::SendBackward),
+            (hotkey::VK_END, CaptureAction::SendToBack),
+        ] {
+            assert_eq!(k.action_for(vk, Modifiers::NONE), Some(action));
+            assert_eq!(k.get(action), Hotkey::plain(vk));
+            assert_eq!(k.action_for(vk, Modifiers::CTRL), None);
+        }
+        let mut k = k;
+        k.set(CaptureAction::SendToBack, Hotkey::ctrl(0x42));
+        assert_eq!(
+            k.action_for(0x42, Modifiers::CTRL),
+            Some(CaptureAction::SendToBack)
+        );
+        assert_eq!(k.action_for(hotkey::VK_END, Modifiers::NONE), None);
     }
 
     #[test]

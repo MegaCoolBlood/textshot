@@ -48,6 +48,7 @@ implemented **and** verified in the Rust rewrite. "Improvement" items go beyond 
 - [x] Improvement: delete (`Delete`) and duplicate (`Ctrl+D`) a picked annotation; both undoable and configurable in the options dialog
 - [x] Improvement: edit a text afterwards (double-click, `Enter` or a click with the text tool); an emptied text is deleted
 - [x] Improvement: a list of drawings (toolbar button or `L`) with one row per drawing, frontmost first: click a row to pick it, double-click the row of a text to edit it, buttons to bring it to the front / forward / backward / to the back, duplicate and delete it, drag a row to reorder, wheel and scrollbar for long lists, hover outlines the drawing; every change is one undo step (verified end to end with posted messages, and pixel exact on the clipboard for the stacking order)
+- [x] Improvement: own hotkeys for the stacking order of the picked drawing: `Home` (to front), `PageUp` (forward), `PageDown` (backward), `End` (to back); configurable in the options dialog (verified end to end with posted key messages)
 - [ ] Not implemented yet: change the color, width or font of an existing annotation, resize a text
 
 ## Output actions

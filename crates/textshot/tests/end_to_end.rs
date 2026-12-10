@@ -519,6 +519,54 @@ fn a_picked_annotation_is_duplicated_and_the_copy_is_picked() {
 }
 
 #[test]
+fn the_stacking_order_is_changed_with_home_page_up_page_down_and_end() {
+    let Some(desktop) = desktop() else { return };
+    let app = Instance::start(&desktop, &test_config());
+    let (left, top, _, _) = virtual_screen();
+
+    app.post_command(ID_CAPTURE);
+    let overlay = app.wait_for_overlay(5 * SECOND);
+    app.drag_selection(overlay, (left + 100, top + 100), (left + 299, top + 249));
+    for x in [110, 160, 210] {
+        draw_block(
+            &app,
+            overlay,
+            (left + x, top + 150),
+            (left + x + 29, top + 169),
+        );
+    }
+
+    // Nothing is picked yet, so the keys do nothing; drawing 1 is at the back.
+    app.press_key(overlay, VK_HOME);
+    app.click(overlay, (left + 120, top + 160));
+    app.press_key(overlay, VK_END);
+    app.press_key(overlay, VK_PRIOR);
+    app.wait_for_log("reordered annotation 1 from 0 to 1");
+    assert_eq!(
+        app.log_count("reordered annotation"),
+        1,
+        "log:\n{}",
+        app.log()
+    );
+
+    // The messages are handled in order, so every line is the answer to its key.
+    app.press_key(overlay, VK_HOME);
+    app.wait_for_log("reordered annotation 1 from 1 to 2");
+    app.press_key(overlay, VK_NEXT);
+    app.wait_for_log("reordered annotation 1 from 2 to 1");
+    app.press_key(overlay, VK_END);
+    app.wait_for_log("reordered annotation 1 from 1 to 0");
+    assert_eq!(
+        app.log_count("reordered annotation"),
+        4,
+        "log:\n{}",
+        app.log()
+    );
+    app.press_key(overlay, VK_ESCAPE);
+    app.cancel_overlay(overlay);
+}
+
+#[test]
 fn a_handle_of_a_picked_block_reshapes_it() {
     let Some(desktop) = desktop() else { return };
     let app = Instance::start(&desktop, &test_config());

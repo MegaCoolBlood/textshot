@@ -249,8 +249,9 @@ impl Overlay {
         }
     }
 
-    /// Does what a button below the list says to the picked drawing.
-    fn layers_button(&mut self, button: LayerButton) {
+    /// Does what a button below the list says to the picked drawing; the stacking hotkeys do the
+    /// same.
+    pub(super) fn layers_button(&mut self, button: LayerButton) {
         let Some(id) = self.selected_annotation() else {
             return;
         };
@@ -314,7 +315,7 @@ impl Overlay {
         let (anchor, title, action) = match self.layers.hover? {
             PanelHit::Button(b) => {
                 let (_, rect) = panel.buttons.iter().find(|(x, _)| *x == b)?;
-                (*rect, b.title(), b.action())
+                (*rect, b.title(), Some(b.action()))
             }
             PanelHit::Close => (
                 panel.close,
