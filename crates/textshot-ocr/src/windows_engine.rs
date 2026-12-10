@@ -4,11 +4,14 @@
 //! awaited on a short-lived multithreaded-apartment thread so the caller's COM state does not
 //! matter.
 
+use std::sync::Once;
+
 use windows::core::HSTRING;
 use windows::Globalization::Language;
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::DataWriter;
+use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 
 use crate::error::OcrError;
@@ -26,8 +29,24 @@ fn windows_error(e: windows::core::Error) -> OcrError {
     OcrError::Windows(e.message())
 }
 
+/// Keeps the multithreaded apartment alive until the process ends.
+///
+/// The `windows` crate caches WinRT factories in process-wide statics. Without this, the
+/// apartment was destroyed together with the short-lived thread that created it, and the next
+/// call used a dangling factory (access violation).
+fn keep_mta_alive() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: no preconditions; the cookie is deliberately never released.
+        if let Err(e) = unsafe { CoIncrementMTAUsage() } {
+            log::warn!("cannot keep the COM apartment alive: {e}");
+        }
+    });
+}
+
 /// Runs `f` on a fresh thread that is initialised for the multithreaded apartment.
 fn on_mta_thread<T: Send>(f: impl FnOnce() -> Result<T, OcrError> + Send) -> Result<T, OcrError> {
+    keep_mta_alive();
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
@@ -57,6 +76,7 @@ pub fn available_languages() -> Result<Vec<LanguageInfo>, OcrError> {
 
 /// The largest side of an image the engine accepts.
 pub fn max_image_dimension() -> u32 {
+    keep_mta_alive();
     OcrEngine::MaxImageDimension().unwrap_or(10_000)
 }
 
