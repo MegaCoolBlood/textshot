@@ -380,11 +380,15 @@ impl Instance {
     /// Drags with the left button from `from` to `to` (screen coordinates), using posted mouse
     /// messages: a drawing, a selection or a picked-up annotation, depending on the tool.
     pub fn drag(&self, overlay: HWND, from: (i32, i32), to: (i32, i32)) {
+        self.drag_with_flags(overlay, from, to, 0);
+    }
+
+    pub fn drag_with_flags(&self, overlay: HWND, from: (i32, i32), to: (i32, i32), flags: usize) {
         let middle = ((from.0 + to.0) / 2, (from.1 + to.1) / 2);
-        post(overlay, WM_LBUTTONDOWN, 1, client_point(from));
-        post(overlay, WM_MOUSEMOVE, 1, client_point(middle));
-        post(overlay, WM_MOUSEMOVE, 1, client_point(to));
-        post(overlay, WM_LBUTTONUP, 0, client_point(to));
+        post(overlay, WM_LBUTTONDOWN, 1 | flags, client_point(from));
+        post(overlay, WM_MOUSEMOVE, 1 | flags, client_point(middle));
+        post(overlay, WM_MOUSEMOVE, 1 | flags, client_point(to));
+        post(overlay, WM_LBUTTONUP, flags, client_point(to));
     }
 
     /// Presses and releases the left button at `at` (screen coordinates).

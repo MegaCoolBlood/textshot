@@ -146,9 +146,9 @@ impl Painter {
             );
             if let Some(a) = scene.preview {
                 self.annot.draw(gfx, a, baked)?;
-            }
-            if let Some((r, c)) = &scene.caret {
-                self.fill(gfx, *r, *c);
+                if let Some((r, c)) = &scene.caret {
+                    super::annot::with_rotation(gfx, a, || self.fill(gfx, *r, *c));
+                }
             }
             match scene.selection {
                 None => self.fill(gfx, rect_i(RectI::new(0, 0, w, h)), scene.dim),

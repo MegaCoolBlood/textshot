@@ -4,7 +4,7 @@
 //! frontmost drawing. Everything here is pure, so the layout can be tested and so tests can click
 //! on exact positions.
 
-use crate::annotation::{Annotation, Shape, Tool};
+use crate::annotation::{Annotation, AreaForm, Shape, Tool};
 use crate::config::CaptureAction;
 use crate::geometry::{PointI, RectI};
 
@@ -14,6 +14,14 @@ const TEXT_PREVIEW: usize = 24;
 /// What a row of the list says about `a`: the kind of drawing and, for text, its beginning.
 pub fn describe(a: &Annotation) -> String {
     let Shape::Text { text, .. } = &a.shape else {
+        if a.form != AreaForm::Rectangle && a.shape.tool().is_area() {
+            let kind = match a.shape.tool() {
+                Tool::Rect => "Frame",
+                Tool::Block => "Fill",
+                other => kind_name(other),
+            };
+            return format!("{kind}: {}", a.form.name());
+        }
         return kind_name(a.shape.tool()).to_string();
     };
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -417,6 +425,8 @@ mod tests {
     fn annotation(shape: Shape) -> Annotation {
         Annotation {
             id: 1,
+            form: AreaForm::Rectangle,
+            rotation: 0,
             shape,
             style: Style {
                 color: Rgba::RED,

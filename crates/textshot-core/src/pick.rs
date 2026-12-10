@@ -1,7 +1,7 @@
 //! Moving annotations after they were drawn: finding the one under the pointer and keeping it
 //! inside the selection while it is dragged or nudged.
 
-use crate::annotation::{arrow_geometry, Annotation, Shape};
+use crate::annotation::{arrow_geometry, Annotation, AreaForm, Shape};
 use crate::geometry::{PointF, PointI, RectF};
 
 /// The topmost annotation under `p`, if any.
@@ -22,9 +22,49 @@ pub fn pick(items: &[Annotation], p: PointF, tolerance: f32) -> Option<u64> {
 /// space they enclose. Filled areas (blocks, blur, pixelation) and text are grabbed anywhere
 /// inside their bounds.
 pub fn hits(a: &Annotation, p: PointF, tolerance: f32) -> bool {
+    let p = if a.rotation == 0 {
+        p
+    } else {
+        p.rotated(a.local_bounds().center(), -a.rotation)
+    };
     let reach = a.style.width / 2.0 + tolerance;
     match &a.shape {
-        Shape::Rect(r) => outline_distance(r, p) <= reach,
+        Shape::Rect(r)
+        | Shape::Block(r)
+        | Shape::Blur { rect: r, .. }
+        | Shape::Pixelate { rect: r, .. } => {
+            let frame = matches!(a.shape, Shape::Rect(_));
+            match a.form {
+                AreaForm::Oval => {
+                    let center = r.center();
+                    let inside = |pad: f32| {
+                        let (rx, ry) = (r.width() / 2.0 + pad, r.height() / 2.0 + pad);
+                        rx > 0.0
+                            && ry > 0.0
+                            && ((p.x - center.x) / rx).powi(2) + ((p.y - center.y) / ry).powi(2)
+                                <= 1.0
+                    };
+                    if frame {
+                        inside(reach) && !inside(-reach)
+                    } else {
+                        inside(0.0)
+                    }
+                }
+                AreaForm::Triangle => {
+                    let t = r.triangle();
+                    if frame {
+                        segment_distance(p, t[0], t[1])
+                            .min(segment_distance(p, t[1], t[2]))
+                            .min(segment_distance(p, t[2], t[0]))
+                            <= reach
+                    } else {
+                        r.contains(p) && triangle_distance(p, t) == 0.0
+                    }
+                }
+                AreaForm::Rectangle if frame => outline_distance(r, p) <= reach,
+                AreaForm::Rectangle => at_least(*r, tolerance * 2.0).contains(p),
+            }
+        }
         Shape::Line { a, b } => segment_distance(p, *a, *b) <= reach,
         Shape::Arrow { a: tail, b: tip } => {
             segment_distance(p, *tail, *tip) <= reach
@@ -32,9 +72,7 @@ pub fn hits(a: &Annotation, p: PointF, tolerance: f32) -> bool {
                     .is_some_and(|g| triangle_distance(p, g.head) <= tolerance)
         }
         Shape::Free(points) => polyline_distance(points, p) <= reach,
-        Shape::Block(_) | Shape::Blur { .. } | Shape::Pixelate { .. } | Shape::Text { .. } => {
-            at_least(a.bounds(), tolerance * 2.0).contains(p)
-        }
+        Shape::Text { .. } => at_least(a.local_bounds(), tolerance * 2.0).contains(p),
     }
 }
 
@@ -182,6 +220,8 @@ mod tests {
     fn annotation(id: u64, shape: Shape, width: f32) -> Annotation {
         Annotation {
             id,
+            form: AreaForm::Rectangle,
+            rotation: 0,
             shape,
             style: Style {
                 color: Rgba::RED,
@@ -196,6 +236,29 @@ mod tests {
 
     fn rect(l: f32, t: f32, r: f32, b: f32) -> RectF {
         RectF::new(l, t, r, b)
+    }
+
+    #[test]
+    fn shaped_frames_and_fills_are_picked_on_the_rotated_contour() {
+        let r = rect(10.0, 30.0, 90.0, 70.0);
+        for form in [AreaForm::Oval, AreaForm::Triangle] {
+            for frame in [true, false] {
+                let mut a = annotation(
+                    1,
+                    if frame {
+                        Shape::Rect(r)
+                    } else {
+                        Shape::Block(r)
+                    },
+                    2.0,
+                );
+                a.form = form;
+                a.rotation = 90;
+                assert_eq!(hits(&a, r.center(), 0.1), !frame);
+                assert!(!hits(&a, pt(11.0, 31.0).rotated(r.center(), 90), 0.1));
+                assert!(hits(&a, pt(50.0, 30.5).rotated(r.center(), 90), 0.1));
+            }
+        }
     }
 
     #[test]

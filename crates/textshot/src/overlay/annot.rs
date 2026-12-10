@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 
 use anyhow::{Context, Result};
-use textshot_core::annotation::{arrow_outline, Annotation, FontSpec, Shape};
+use textshot_core::annotation::{arrow_outline, Annotation, AreaForm, FontSpec, Shape};
 use textshot_core::color::Rgba;
 use textshot_core::geometry::{PointF, RectF, RectI};
 use windows::core::{w, HSTRING};
@@ -16,8 +16,8 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    CLSID_D2D1GaussianBlur, ID2D1Bitmap1, ID2D1Effect, ID2D1Image, ID2D1PathGeometry,
-    ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_ALIASED,
+    CLSID_D2D1GaussianBlur, ID2D1Bitmap1, ID2D1Effect, ID2D1Geometry, ID2D1Image,
+    ID2D1PathGeometry, ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_ALIASED,
     D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE,
     D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
     D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_PROPERTY_TYPE_ENUM, D2D1_PROPERTY_TYPE_FLOAT,
@@ -27,7 +27,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_HIT_TEST_METRICS, DWRITE_TEXT_METRICS,
     DWRITE_TEXT_RANGE,
 };
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::gfx::{color, rect_f, rect_i, Gfx};
 
@@ -126,12 +126,28 @@ impl Renderer {
         // SAFETY: querying the size of a live bitmap.
         let size = unsafe { source.GetPixelSize() };
         let bounds = (size.width, size.height);
+        let region = || {
+            let r = a.bounds();
+            if a.rotation == 0 && a.form == AreaForm::Rectangle {
+                return pixel_rect(r, bounds);
+            }
+            // Cover partially touched edge pixels of rotated masks.
+            pixel_rect(
+                RectF::new(
+                    r.left.floor(),
+                    r.top.floor(),
+                    r.right.ceil(),
+                    r.bottom.ceil(),
+                ),
+                bounds,
+            )
+        };
         match &a.shape {
-            Shape::Blur { rect, radius } => match pixel_rect(*rect, bounds) {
+            Shape::Blur { radius, .. } => match region() {
                 Some(r) => self.bake_blur(gfx, source, r, *radius).map(Some),
                 None => Ok(None),
             },
-            Shape::Pixelate { rect, block } => match pixel_rect(*rect, bounds) {
+            Shape::Pixelate { block, .. } => match region() {
                 Some(r) => self.bake_pixelate(gfx, source, r, *block, bounds).map(Some),
                 None => Ok(None),
             },
@@ -245,6 +261,55 @@ impl Renderer {
 
     /// Draws `a` into the current target. `baked` comes from [`Renderer::bake`].
     pub fn draw(&self, gfx: &Gfx, a: &Annotation, baked: Option<&Baked>) -> Result<()> {
+        if let Shape::Blur { rect, .. } | Shape::Pixelate { rect, .. } = a.shape {
+            if let Some(b) = baked {
+                self.draw_effect(gfx, a, rect, b)?;
+            }
+            return Ok(());
+        }
+        with_rotation(gfx, a, || self.draw_local(gfx, a))
+    }
+
+    fn draw_effect(&self, gfx: &Gfx, a: &Annotation, rect: RectF, b: &Baked) -> Result<()> {
+        let dc = &gfx.dc;
+        // SAFETY: all resources belong to this draw session. The bitmap brush maps scratch
+        // texels back to their original screen coordinates; only the mask is rotated.
+        unsafe {
+            if a.rotation == 0 && a.form == AreaForm::Rectangle {
+                dc.PushAxisAlignedClip(&b.clip, D2D1_ANTIALIAS_MODE_ALIASED);
+                dc.DrawBitmap(
+                    &b.bitmap,
+                    Some(&b.dest),
+                    1.0,
+                    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                    Some(&b.src),
+                    None,
+                );
+                dc.PopAxisAlignedClip();
+            } else {
+                let mask = area_geometry(gfx, a.form, rect)?;
+                let mask = if a.rotation != 0 {
+                    gfx.d2d
+                        .CreateTransformedGeometry(&mask, &rotation_matrix(a))?
+                        .into()
+                } else {
+                    mask
+                };
+                let brush = dc.CreateBitmapBrush(&b.bitmap, None, None)?;
+                brush.SetInterpolationMode1(D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+                brush.SetTransform(
+                    &(Matrix3x2::scale(
+                        (b.dest.right - b.dest.left) / b.src.right,
+                        (b.dest.bottom - b.dest.top) / b.src.bottom,
+                    ) * Matrix3x2::translation(b.dest.left, b.dest.top)),
+                );
+                dc.FillGeometry(&mask, &brush, None);
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_local(&self, gfx: &Gfx, a: &Annotation) -> Result<()> {
         let dc = &gfx.dc;
         let (c, width) = (a.style.color, a.style.width);
         self.set_color(c);
@@ -252,23 +317,20 @@ impl Renderer {
         // the same device.
         unsafe {
             match &a.shape {
+                Shape::Rect(r) | Shape::Block(r) if a.form != AreaForm::Rectangle => {
+                    let geometry = area_geometry(gfx, a.form, *r)?;
+                    if matches!(a.shape, Shape::Rect(_)) {
+                        dc.DrawGeometry(&geometry, &self.brush, width, Some(&gfx.round_stroke));
+                    } else {
+                        dc.FillGeometry(&geometry, &self.brush, None);
+                    }
+                }
                 Shape::Rect(r) => {
                     dc.DrawRectangle(&rect_f(*r), &self.brush, width, None::<&ID2D1StrokeStyle>);
                 }
                 Shape::Block(r) => dc.FillRectangle(&rect_f(*r), &self.brush),
                 Shape::Blur { .. } | Shape::Pixelate { .. } => {
-                    if let Some(b) = baked {
-                        dc.PushAxisAlignedClip(&b.clip, D2D1_ANTIALIAS_MODE_ALIASED);
-                        dc.DrawBitmap(
-                            &b.bitmap,
-                            Some(&b.dest),
-                            1.0,
-                            D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-                            Some(&b.src),
-                            None,
-                        );
-                        dc.PopAxisAlignedClip();
-                    }
+                    unreachable!("effects are baked in screen space")
                 }
                 Shape::Line { a, b } => {
                     dc.DrawLine(v2(*a), v2(*b), &self.brush, width, &gfx.round_stroke);
@@ -337,6 +399,44 @@ impl Renderer {
             }
         }
         Ok(())
+    }
+}
+
+fn rotation_matrix(a: &Annotation) -> Matrix3x2 {
+    Matrix3x2::rotation_around(a.rotation as f32, v2(a.local_bounds().center()))
+}
+
+/// Applies the annotation transform only during `draw`, including on a failed draw.
+pub(super) fn with_rotation<T>(gfx: &Gfx, a: &Annotation, draw: impl FnOnce() -> T) -> T {
+    if a.rotation == 0 {
+        return draw();
+    }
+    // SAFETY: save and restore the transform of our live UI-thread device context.
+    unsafe {
+        let mut saved = Matrix3x2::identity();
+        gfx.dc.GetTransform(&mut saved);
+        gfx.dc.SetTransform(&(rotation_matrix(a) * saved));
+        let result = draw();
+        gfx.dc.SetTransform(&saved);
+        result
+    }
+}
+
+fn area_geometry(gfx: &Gfx, form: AreaForm, rect: RectF) -> Result<ID2D1Geometry> {
+    // SAFETY: the geometry is created by the factory that owns the render target.
+    unsafe {
+        Ok(match form {
+            AreaForm::Rectangle => gfx.d2d.CreateRectangleGeometry(&rect_f(rect))?.into(),
+            AreaForm::Oval => gfx
+                .d2d
+                .CreateEllipseGeometry(&D2D1_ELLIPSE {
+                    point: v2(rect.center()),
+                    radiusX: rect.width() * 0.5,
+                    radiusY: rect.height() * 0.5,
+                })?
+                .into(),
+            AreaForm::Triangle => polygon(gfx, &rect.triangle())?.into(),
+        })
     }
 }
 
@@ -417,6 +517,136 @@ pub fn caret_position(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::image::Image;
+    use textshot_core::annotation::Style;
+
+    fn composite(gfx: &Gfx, renderer: &Renderer, source: &Image, a: &Annotation) -> Result<Image> {
+        let input = gfx.bitmap_from_image(source)?;
+        let target = gfx.target_bitmap(source.width, source.height)?;
+        let baked = renderer.bake(gfx, &input, a)?;
+        // SAFETY: this test owns both bitmaps and draws only to the copy.
+        unsafe {
+            target.CopyFromBitmap(None, &input, None)?;
+            gfx.dc.SetTarget(&target);
+            gfx.dc.BeginDraw();
+            let result = renderer.draw(gfx, a, baked.as_ref());
+            let ended = gfx.dc.EndDraw(None, None);
+            gfx.dc.SetTarget(None::<&ID2D1Image>);
+            result?;
+            ended?;
+        }
+        gfx.read_back(
+            &target,
+            RectI::from_size(0, 0, source.width as i32, source.height as i32),
+        )
+    }
+
+    #[test]
+    fn rotated_effects_sample_the_screen_only_inside_the_contour() -> Result<()> {
+        let gfx = Gfx::new()?;
+        let renderer = Renderer::new(&gfx)?;
+        let source = Image::new(
+            128,
+            128,
+            (0..128 * 128)
+                .flat_map(|i| {
+                    let (x, y) = (i % 128, i / 128);
+                    [
+                        if (x + y) % 2 == 0 { 0 } else { 255 },
+                        0,
+                        (2 * x) as u8,
+                        255,
+                    ]
+                })
+                .collect(),
+        );
+        let rect = RectF::new(24.0, 44.0, 104.0, 84.0);
+        for form in [AreaForm::Rectangle, AreaForm::Oval, AreaForm::Triangle] {
+            for shape in [
+                Shape::Blur { rect, radius: 8.0 },
+                Shape::Pixelate { rect, block: 8.0 },
+            ] {
+                let a = Annotation {
+                    id: 1,
+                    shape,
+                    rotation: 90,
+                    form,
+                    style: Style {
+                        color: Rgba::RED,
+                        width: 2.0,
+                    },
+                };
+                let image = composite(&gfx, &renderer, &source, &a)?;
+                let pixel = |x: usize, y: usize| (y * 128 + x) * 4;
+                let inside = pixel(51, 39); // Inside the rotated shape, outside the original box.
+                assert!(
+                    image.bgra[inside].abs_diff(source.bgra[inside]) > 25,
+                    "{a:?}"
+                );
+                assert!(
+                    image.bgra[inside + 2].abs_diff(source.bgra[inside + 2]) < 12,
+                    "sampled at the wrong screen coordinate: {a:?}"
+                );
+                let mut outside = vec![pixel(33, 65)];
+                if form != AreaForm::Rectangle {
+                    outside.push(pixel(82, 27));
+                }
+                for i in outside {
+                    assert_eq!(&image.bgra[i..i + 3], &source.bgra[i..i + 3], "{a:?}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rotating_text_renders_vertical_glyphs_instead_of_just_rotating_its_bounds() -> Result<()> {
+        let gfx = Gfx::new()?;
+        let renderer = Renderer::new(&gfx)?;
+        let image = Image::new(128, 128, vec![0; 128 * 128 * 4]);
+        let font = FontSpec::default();
+        let text = "TESTING";
+        let size = text_size(&text_layout(&gfx, text, &font)?)?;
+        let mut a = Annotation {
+            id: 1,
+            shape: Shape::Text {
+                pos: PointF::new(32.0, 50.0),
+                text: text.into(),
+                font,
+                size,
+            },
+            rotation: 0,
+            form: AreaForm::Rectangle,
+            style: Style {
+                color: Rgba::RED,
+                width: 1.0,
+            },
+        };
+        for angle in [0, 90] {
+            a.rotation = angle;
+            let drawn = composite(&gfx, &renderer, &image, &a)?;
+            let (mut l, mut r, mut t, mut b) = (128, 0, 128, 0);
+            for (i, _) in drawn
+                .bgra
+                .chunks_exact(4)
+                .enumerate()
+                .filter(|(_, p)| p[2] > 100)
+            {
+                let (x, y) = (i % 128, i / 128);
+                l = l.min(x);
+                r = r.max(x);
+                t = t.min(y);
+                b = b.max(y);
+            }
+            assert!(r > l && b > t);
+            if angle == 0 {
+                assert!(r - l > 2 * (b - t));
+            } else {
+                assert!(b - t > 2 * (r - l));
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn pixel_rect_stays_inside_the_bitmap() {

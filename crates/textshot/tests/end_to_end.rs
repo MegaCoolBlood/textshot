@@ -1033,6 +1033,50 @@ fn open_flyout(app: &Instance, overlay: windows::Win32::Foundation::HWND) {
 }
 
 #[test]
+fn a_constrained_oval_and_a_rotated_triangle_can_be_grabbed_on_the_canvas() {
+    const MK_CONTROL: usize = 0x0008;
+    let Some(desktop) = desktop() else { return };
+    let app = Instance::start(&desktop, &test_config());
+    let (left, top, _, _) = virtual_screen();
+    let at = |x, y| (left + x, top + y);
+    app.post_command(ID_CAPTURE);
+    let overlay = app.wait_for_overlay(5 * SECOND);
+    app.drag_selection(overlay, at(100, 100), at(399, 279));
+    let button = on_screen(app.wait_for_rect("form button at ").center());
+    app.click(overlay, button);
+    app.wait_for_log("area shape: Oval");
+    for _ in 0..TABS_TO_BLOCK {
+        app.press_key(overlay, VK_TAB);
+    }
+    app.drag_with_flags(overlay, at(260, 140), at(309, 149), MK_CONTROL);
+    for _ in TABS_TO_BLOCK..TOOL_COUNT {
+        app.press_key(overlay, VK_TAB);
+    }
+    // Inside the circle, but below the short unconstrained ellipse.
+    app.drag(overlay, at(285, 178), at(290, 178));
+    app.wait_for_log("moved annotation 1 by (5, 0) with the mouse");
+
+    app.click(overlay, button);
+    app.wait_for_log("area shape: Triangle");
+    draw_block(&app, overlay, at(150, 160), at(229, 179));
+    app.click(overlay, at(190, 170));
+    open_flyout(&app, overlay);
+    let track = slider_track(&app, "Rotation");
+    app.click(
+        overlay,
+        ((track.middle.0 + track.right.0) / 2, track.middle.1),
+    );
+    app.wait_for_log("restyled annotation 2");
+    app.press_key(overlay, VK_ESCAPE);
+    app.press_key(overlay, VK_ESCAPE);
+    // Near the base after a clockwise quarter turn; outside the original triangle.
+    app.drag(overlay, at(184, 145), at(192, 145));
+    app.wait_for_log("moved annotation 2 by (8, 0) with the mouse");
+    app.press_key(overlay, VK_ESCAPE);
+    app.cancel_overlay(overlay);
+}
+
+#[test]
 fn the_sliders_change_the_picked_drawing_in_one_undo_step_per_drag() {
     let Some(desktop) = desktop() else { return };
     let app = Instance::start(&desktop, &test_config());
@@ -1064,6 +1108,8 @@ fn the_sliders_change_the_picked_drawing_in_one_undo_step_per_drag() {
     app.press_key(overlay, VK_ESCAPE);
     app.click(overlay, (left + 160, top + 160));
     open_flyout(&app, overlay);
+    slider_track(&app, "Rotation"); // Wait for the taller, picked layout.
+    let transparency = slider_track(&app, "Transparency");
     app.drag(overlay, transparency.middle, transparency.right);
     app.wait_for_log("restyled annotation 1");
     std::thread::sleep(Duration::from_millis(300));

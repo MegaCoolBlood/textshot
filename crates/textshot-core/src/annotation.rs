@@ -19,6 +19,11 @@ pub enum Tool {
 }
 
 impl Tool {
+    /// Whether this tool draws a frame, fill or effect over a selectable area form.
+    pub fn is_area(self) -> bool {
+        matches!(self, Self::Rect | Self::Block | Self::Blur | Self::Pixelate)
+    }
+
     pub const ALL: [Tool; 9] = [
         Tool::Select,
         Tool::Rect,
@@ -40,6 +45,35 @@ impl Tool {
     /// Whether the tool draws an annotation by dragging.
     pub fn is_drag_tool(self) -> bool {
         !matches!(self, Tool::Select | Tool::Text)
+    }
+}
+
+/// Contour used by frame, fill, blur and pixelate tools.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AreaForm {
+    #[default]
+    Rectangle,
+    Oval,
+    Triangle,
+}
+
+impl AreaForm {
+    /// Next contour offered by the shape selector.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Rectangle => Self::Oval,
+            Self::Oval => Self::Triangle,
+            Self::Triangle => Self::Rectangle,
+        }
+    }
+
+    /// Name used by the toolbar and layer list.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Rectangle => "Rectangle",
+            Self::Oval => "Oval",
+            Self::Triangle => "Triangle",
+        }
     }
 }
 
@@ -152,18 +186,33 @@ pub struct Annotation {
     pub id: u64,
     pub shape: Shape,
     pub style: Style,
+    /// Local outline for area tools.
+    pub form: AreaForm,
+    /// Clockwise rotation in degrees about the center of the unrotated bounds.
+    pub rotation: i32,
 }
 
 impl Annotation {
-    /// The rectangle covering everything the annotation draws, including the pen width.
+    /// Axis-aligned extent in screen coordinates, including the pen width.
     pub fn bounds(&self) -> RectF {
-        let pad = self.style.width / 2.0;
-        match &self.shape {
+        self.local_bounds().rotated_bounds(self.rotation)
+    }
+
+    /// Extent before rotating, used for the rotation center and local-space editing.
+    pub fn local_bounds(&self) -> RectF {
+        self.shape.local_bounds(self.style)
+    }
+}
+
+impl Shape {
+    pub(crate) fn local_bounds(&self, style: Style) -> RectF {
+        let pad = style.width / 2.0;
+        match self {
             Shape::Rect(r) => RectF::new(r.left - pad, r.top - pad, r.right + pad, r.bottom + pad),
             Shape::Block(r) => *r,
             Shape::Blur { rect, .. } | Shape::Pixelate { rect, .. } => *rect,
             Shape::Line { a, b } => points_bounds(&[*a, *b], pad),
-            Shape::Arrow { a, b } => match arrow_outline(*a, *b, self.style.width) {
+            Shape::Arrow { a, b } => match arrow_outline(*a, *b, style.width) {
                 Some(outline) => points_bounds(&outline, 0.0),
                 None => points_bounds(&[*a, *b], pad),
             },
@@ -178,6 +227,8 @@ impl Annotation {
 /// One property of the pen or the font, applied to an annotation that was drawn earlier.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Restyle {
+    /// Absolute clockwise orientation.
+    Rotation(i32),
     /// A new color, alpha included.
     Color(Rgba),
     /// A new alpha; the color keeps its red, green and blue.
@@ -220,6 +271,7 @@ impl Annotation {
     pub fn restyled(&self, change: &Restyle) -> Option<Annotation> {
         let mut a = self.clone();
         match (change, &mut a.shape) {
+            (Restyle::Rotation(degrees), _) => a.rotation = *degrees,
             (Restyle::Color(color), _) if self.color().is_some() => a.style.color = *color,
             (Restyle::Alpha(alpha), _) if self.color().is_some() => {
                 a.style.color = a.style.color.with_alpha(*alpha);
@@ -403,20 +455,30 @@ impl Document {
 
     /// Appends an annotation and clears the redo stack. Returns the new id.
     pub fn push(&mut self, shape: Shape, style: Style) -> u64 {
-        let id = self.append(shape, style);
-        self.redo.clear();
-        id
+        self.push_with_form(shape, style, AreaForm::Rectangle)
     }
 
-    fn append(&mut self, shape: Shape, style: Style) -> u64 {
-        self.next_id += 1;
-        let annotation = Annotation {
-            id: self.next_id,
+    /// Appends a drawing with its chosen area contour.
+    pub fn push_with_form(&mut self, shape: Shape, style: Style, form: AreaForm) -> u64 {
+        self.append(Annotation {
+            id: 0,
+            form: if shape.tool().is_area() {
+                form
+            } else {
+                AreaForm::Rectangle
+            },
+            rotation: 0,
             shape,
             style,
-        };
+        })
+    }
+
+    fn append(&mut self, mut annotation: Annotation) -> u64 {
+        self.next_id += 1;
+        annotation.id = self.next_id;
         self.items.push(annotation.clone());
         self.undo.push(Change::Added(annotation));
+        self.redo.clear();
         self.next_id
     }
 
@@ -434,12 +496,9 @@ impl Document {
     /// Adds a copy of an annotation, moved by `(dx, dy)`, on top of everything. Returns the id
     /// of the copy.
     pub fn duplicate(&mut self, id: u64, dx: f32, dy: f32) -> Option<u64> {
-        let original = self.get(id)?;
-        let (mut shape, style) = (original.shape.clone(), original.style);
-        shape.translate(dx, dy);
-        let copy = self.append(shape, style);
-        self.redo.clear();
-        Some(copy)
+        let mut copy = self.get(id)?.clone();
+        copy.shape.translate(dx, dy);
+        Some(self.append(copy))
     }
 
     /// Gives an annotation another shape and style as one undo step. Returns `false` if there
@@ -1263,12 +1322,32 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_and_history_keep_the_contour_and_angle() {
+        let mut d = Document::new();
+        let id = d.push_with_form(
+            Shape::Block(RectF::new(1.0, 2.0, 22.0, 14.0)),
+            style(),
+            AreaForm::Triangle,
+        );
+        assert!(d.restyle(id, &Restyle::Rotation(-37)));
+        let copy = d.duplicate(id, 4.0, 5.0).unwrap();
+        let copied = d.get(copy).unwrap().clone();
+        assert_eq!((copied.form, copied.rotation), (AreaForm::Triangle, -37));
+        assert!(d.undo() && d.undo());
+        assert_eq!(d.get(id).unwrap().rotation, 0);
+        assert!(d.redo() && d.redo());
+        assert_eq!(d.get(copy), Some(&copied));
+    }
+
+    #[test]
     fn a_change_applies_only_to_the_shapes_it_means_something_for() {
         let green = Rgba::new(0, 255, 0, 255);
         let applies = |change: &Restyle| -> Vec<Tool> {
             all_shapes()
                 .into_iter()
                 .map(|shape| Annotation {
+                    form: AreaForm::Rectangle,
+                    rotation: 0,
                     id: 1,
                     shape,
                     style: style(),
@@ -1305,6 +1384,8 @@ mod tests {
     fn restyling_changes_the_look_and_nothing_else() {
         let a = Annotation {
             id: 4,
+            form: AreaForm::Rectangle,
+            rotation: 0,
             shape: Shape::Line {
                 a: PointF::new(1.0, 2.0),
                 b: PointF::new(30.0, 40.0),
@@ -1336,6 +1417,8 @@ mod tests {
     fn a_font_change_replaces_font_color_and_measured_size_but_keeps_text_and_place() {
         let a = Annotation {
             id: 1,
+            form: AreaForm::Rectangle,
+            rotation: 0,
             shape: text_shape("keep me"),
             style: style(),
         };
@@ -1534,6 +1617,8 @@ mod tests {
     #[test]
     fn bounds_include_the_pen_width() {
         let a = |shape, width| Annotation {
+            form: AreaForm::Rectangle,
+            rotation: 0,
             id: 1,
             shape,
             style: Style {
