@@ -7,8 +7,14 @@
     to the executable; delete the file to store them in %APPDATA%\TextShot instead). A SHA-256 file is written
     next to the zip.
 
+    For the automatic update the script also writes dist\textshot.exe and dist\update.toml, the manifest that
+    installed copies download from the latest GitHub release: the version, the address of textshot.exe in the
+    release of tag v<version>, and its SHA-256.
+
+    The build honours CARGO_TARGET_DIR (default: target).
+
 .PARAMETER SkipBuild
-    Pack the existing target\release\textshot.exe without building.
+    Pack the existing release textshot.exe without building.
 #>
 [CmdletBinding()]
 param(
@@ -21,6 +27,10 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $versionLine = Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
 if (-not $versionLine) { throw 'Cannot read the version from Cargo.toml' }
 $version = $versionLine.Matches[0].Groups[1].Value
+$repositoryLine = Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^repository\s*=\s*"([^"]+)"' | Select-Object -First 1
+if (-not $repositoryLine) { throw 'Cannot read the repository from Cargo.toml' }
+$repository = $repositoryLine.Matches[0].Groups[1].Value.TrimEnd('/')
+$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
 
 Push-Location $root
 try {
@@ -39,7 +49,7 @@ try {
         cargo build --release
         if ($LASTEXITCODE -ne 0) { throw "cargo build failed with exit code $LASTEXITCODE" }
     }
-    $exe = Join-Path $root 'target\release\textshot.exe'
+    $exe = Join-Path $targetDir 'release\textshot.exe'
     if (-not (Test-Path $exe)) { throw "$exe does not exist; run without -SkipBuild" }
 
     $name = "textshot-$version-windows-x64"
@@ -61,8 +71,19 @@ try {
     $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
     Set-Content -Path "$zip.sha256" -Value "$hash  $name.zip" -Encoding ascii
 
+    $releaseExe = Join-Path $dist 'textshot.exe'
+    Copy-Item $exe $releaseExe -Force
+    $exeHash = (Get-FileHash -Algorithm SHA256 $releaseExe).Hash.ToLowerInvariant()
+    $manifest = @(
+        "version = `"$version`""
+        "url = `"$repository/releases/download/v$version/textshot.exe`""
+        "sha256 = `"$exeHash`""
+    )
+    Set-Content -Path (Join-Path $dist 'update.toml') -Value $manifest -Encoding ascii
+
     Write-Host "Created $zip"
     Write-Host "SHA-256 $hash"
+    Write-Host "Created $releaseExe and update.toml (SHA-256 $exeHash)"
 }
 finally {
     Pop-Location
