@@ -23,7 +23,7 @@ tool with the goals **extreme performance** (instant overlay, no polling, no tem
 | `crates/textshot` | The Windows application (binary `textshot.exe`): tray, hotkeys, capture, overlay, rendering, clipboard, dialogs. |
 | `assets/` | Icon and other static resources. |
 | `docs/` | Design notes, the feature checklist and measured performance (`performance.md`). |
-| `scripts/` | Helper scripts; `package.ps1` builds the portable release zip into `dist/`. |
+| `scripts/` | Helper scripts; `package.ps1` builds the portable release zip, `textshot.exe` and `update.toml` into `dist/`; `release-notes.ps1` extracts a version's CHANGELOG section. |
 | `CHANGELOG.md` | User-visible changes per version (Keep a Changelog). Update it with every `feat`/`fix`/`perf` merge. |
 
 ## Git workflow (mandatory)
@@ -60,6 +60,19 @@ cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 Run all four before every merge into `dev`. CI (`.github/workflows/ci.yml`) runs the same on `windows-latest`.
+
+## Releasing
+
+Installed copies update themselves from `releases/latest/download/update.toml`, so a published release reaches
+every user: only release from a green `main`.
+
+1. On a `chore/release-x.y.z` branch: raise `version` in the root `Cargo.toml` (semver, never reuse a version or
+   tag) and rename `## [Unreleased]` in `CHANGELOG.md` to `## [x.y.z] - YYYY-MM-DD` above a new empty
+   `## [Unreleased]`. Commit `chore(release): x.y.z`, merge into `dev`, then into `main`.
+2. `git tag vx.y.z` on that `main` commit and `git push origin vx.y.z`. `.github/workflows/release.yml` checks the
+   tag against the version, tests, packages and publishes the release; a version with `-` becomes a pre-release,
+   which installed copies ignore.
+3. Never delete or replace the assets of a published release; publish a fixed version instead.
 
 ## Coding rules
 
