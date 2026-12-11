@@ -5,6 +5,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-11
+
+The first version published as a GitHub release and the first one that keeps itself up to date: install it once by
+hand (see the README), later versions arrive automatically. It contains everything from 1.0.0, the first version of
+the Rust rewrite, and adds:
+
 ### Added
 - A round handle on the picked shape or text rotates it directly on the canvas. On triangles, drag any of the
   three vertex handles independently, including on rotated frames, fills, blur and pixelation.
@@ -66,10 +72,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - The right mouse button no longer cancels a capture; it did so anywhere in the overlay and threw the drawings
   away by accident. `Esc` or the toolbar's cancel button cancels.
 
-## [0.1.0] - Unreleased
+## [1.0.0] - 2026-12-10
 
 First version of the Rust rewrite of the AutoIt tool; it has every feature of the original (see
-[docs/features.md](docs/features.md) for the checklist and for what is verified).
+[docs/features.md](docs/features.md) for the checklist and for what is verified). Tagged as `v1.0.0` but not
+published as a release; its program file still reported version 0.1.0.
 
 ### Added
 - Region, full-desktop, active-window and last-screenshot capture with global hotkeys, tray icon and menu
