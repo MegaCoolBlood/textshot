@@ -24,6 +24,7 @@ and then copy the image, save it, open it, or extract the text from it – all w
 - **OCR**: Windows built-in OCR by default (no installation, very fast); Tesseract optional with language,
   page-segmentation-mode, engine-mode, pre-config and command-line options
 - **Configurable** global and in-capture hotkeys, tray menu, autostart
+- **Automatic updates** from the GitHub releases (verified with SHA-256), or only a notification, or off
 
 Feature checklist and original defaults: [docs/features.md](docs/features.md).
 
@@ -79,15 +80,32 @@ The global and in-capture hotkeys can be changed in the options dialog.
 
 ## Install
 
-Download `textshot-<version>-windows-x64.zip` (see the CI artifacts or build it yourself, see below), extract it
-anywhere and start `textshot.exe`. The zip contains an empty `portable.flag`, so the settings and the log are stored
-next to the executable; delete that file to store them in `%APPDATA%\TextShot` instead. No installer, no runtime and
-no OCR installation are needed (Windows' built-in OCR is used; Tesseract is optional).
+Download `textshot-<version>-windows-x64.zip` from the
+[latest release](https://github.com/MegaCoolBlood/textshot/releases/latest) (or build it yourself, see below), extract
+it into a folder you can write to, for example `%LOCALAPPDATA%\Programs\TextShot`, and start `textshot.exe`. The zip
+contains an empty `portable.flag`, so the settings and the log are stored next to the executable; delete that file to
+store them in `%APPDATA%\TextShot` instead. No installer, no runtime and no OCR installation are needed (Windows'
+built-in OCR is used; Tesseract is optional).
+
+## Updates
+
+TextShot checks the latest GitHub release a minute after it starts and then every 12 hours. When there is a newer
+version it downloads `textshot.exe`, checks its SHA-256 against the release's `update.toml`, waits until no capture,
+dialog or text recognition is running, replaces its own program file and restarts (settings, hotkeys and the tray
+icon stay as they are). A balloon reports the new version. **Check for updates** in the tray menu checks right away.
+
+**Options > General > New versions** chooses between *Install automatically* (default), *Notify only* (the tray
+menu then offers **Install TextShot x.y.z**) and *Off*. The folder of `textshot.exe` must be writable, so do not put
+it under `C:\Program Files` without administrator rights. A failed download or installation is tried again later
+(after an hour, or with the next check). Nothing is installed while `config.toml` cannot be written, and a release
+whose new program does not start as that version is not installed again automatically.
+Pre-releases are not offered, because they are never the latest release. Builds from before the first GitHub
+release have no updater; install that release once by hand.
 
 ## Performance
 
 Measured with the release build on a three-monitor laptop (5760 x 1311 px): hotkey to visible overlay 40-51 ms (the
-GDI based first version needed about 170 ms), Windows OCR of a text crop about 40 ms, 0 % CPU while idle, 1 MB
+GDI based first version needed about 170 ms), Windows OCR of a text crop about 40 ms, 0 % CPU while idle, 1.2 MB
 executable. Details, budgets and how to measure: [docs/performance.md](docs/performance.md).
 
 `prewarm` in the options keeps the graphics devices ready (default, fastest first frame, about 50 MB idle). Switch
@@ -103,7 +121,8 @@ cargo build --release
 .\target\release\textshot.exe
 ```
 
-Pack the portable zip (`dist\textshot-<version>-windows-x64.zip` with a SHA-256 file):
+Pack the portable zip (`dist\textshot-<version>-windows-x64.zip` with a SHA-256 file, plus `textshot.exe` and the
+update manifest `update.toml` for a release):
 
 ```powershell
 .\scripts\package.ps1
@@ -127,6 +146,23 @@ the clipboard, which replaces its content; they only run on request:
 cargo test -p textshot --test end_to_end -- --ignored
 ```
 
+### Publishing a release
+
+1. Raise `version` in the root `Cargo.toml` (e.g. `1.1.0`; it must be new, the tag `v1.0.0` already exists) and
+   rename `## [Unreleased]` in `CHANGELOG.md` to `## [1.1.0] - <date>` (a new empty `## [Unreleased]` goes above it).
+2. Merge into `dev`, let CI pass, merge into `main`.
+3. Tag the `main` commit and push the tag:
+
+   ```powershell
+   git tag v1.1.0
+   git push origin v1.1.0
+   ```
+
+The [release workflow](.github/workflows/release.yml) checks that the tag matches the version, runs the tests,
+builds the zip, `textshot.exe` and `update.toml` and publishes the GitHub release with the CHANGELOG section as its
+text. Installed copies pick it up with their next check. A version with a hyphen (`1.1.0-beta.1`) becomes a
+pre-release, which installed copies ignore.
+
 ## Command line
 
 ```powershell
@@ -142,11 +178,14 @@ textshot.exe ocr --list-languages  # languages of the configured OCR engine
 ## Configuration
 
 Right-click the tray icon and choose **Options...** to change the general settings (start with Windows, keep the
-graphics ready for faster captures, dimming, JPEG quality, search address), the global and in-capture hotkeys
+graphics ready for faster captures, dimming, JPEG quality, search address, updates), the global and in-capture hotkeys
 (click a box and press the new combination; conflicts are rejected) and the text recognition (engine, language,
 Tesseract path and default options). Everything is stored in
 `%APPDATA%\TextShot\config.toml` (or next to `textshot.exe` if a `portable.flag` file exists). On first start the
 settings of an existing AutoIt `settings.ini` next to the executable are imported.
+
+The `[update]` section holds `mode` (`"auto"`, `"notify"` or `"off"`) and `url`, the address of an `update.toml`
+manifest (empty means the GitHub releases); `attempted_version` is managed by TextShot.
 
 ## Project layout
 
@@ -155,7 +194,7 @@ crates/textshot-core   platform independent logic (geometry, annotations, hotkey
 crates/textshot-ocr    OCR engines (Windows OCR, Tesseract)
 crates/textshot        Windows application
 docs/                  design notes, feature checklist, performance numbers
-scripts/               packaging script
+scripts/               packaging and release-notes scripts
 ```
 
 ## Known limitations

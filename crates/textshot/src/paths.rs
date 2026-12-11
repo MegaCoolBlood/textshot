@@ -89,14 +89,20 @@ impl AppPaths {
         cfg
     }
 
+    /// Writes `cfg` to `config.toml`; a failure is logged.
     pub fn save_config(&self, cfg: &Config) {
+        if let Err(e) = self.try_save_config(cfg) {
+            log::error!("{e}");
+        }
+    }
+
+    /// Writes `cfg` to `config.toml`, for callers that must not go on without it.
+    pub fn try_save_config(&self, cfg: &Config) -> anyhow::Result<()> {
         let result = std::fs::create_dir_all(&self.config_dir)
             .map_err(|e| e.to_string())
             .and_then(|()| cfg.to_toml().map_err(|e| e.to_string()))
             .and_then(|text| std::fs::write(self.config_file(), text).map_err(|e| e.to_string()));
-        if let Err(e) = result {
-            log::error!("cannot save {}: {e}", self.config_file().display());
-        }
+        result.map_err(|e| anyhow::anyhow!("cannot save {}: {e}", self.config_file().display()))
     }
 }
 

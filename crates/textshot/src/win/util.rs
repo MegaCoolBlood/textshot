@@ -1,6 +1,24 @@
 //! Small helpers shared by the Win32 wrappers.
 
+use std::time::Duration;
 use windows::core::PCWSTR;
+use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+
+/// Waits until process `pid` has exited; `false` if it still runs after `timeout`. A process
+/// that cannot be opened is taken as gone.
+pub fn wait_for_process(pid: u32, timeout: Duration) -> bool {
+    // SAFETY: the handle is only used for waiting and closed right after.
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
+            return true;
+        };
+        let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
+        let exited = WaitForSingleObject(process, ms) == WAIT_OBJECT_0;
+        let _ = CloseHandle(process);
+        exited
+    }
+}
 
 /// Null-terminated UTF-16 copy of `s`.
 pub fn wide(s: &str) -> Vec<u16> {
@@ -60,5 +78,17 @@ mod tests {
         assert_eq!(from_wide(&buf), "abc");
         copy_to_fixed(&mut buf, "");
         assert_eq!(from_wide(&buf), "");
+    }
+
+    #[test]
+    fn waits_for_a_process_to_exit() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/c", "ping -n 2 127.0.0.1 >nul"])
+            .spawn()
+            .unwrap();
+        assert!(!wait_for_process(child.id(), Duration::from_millis(50)));
+        assert!(wait_for_process(child.id(), Duration::from_secs(10)));
+        let _ = child.wait();
+        assert!(wait_for_process(u32::MAX - 3, Duration::from_millis(10)));
     }
 }

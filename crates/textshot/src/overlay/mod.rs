@@ -863,7 +863,6 @@ fn finish(end: End) {
     }
 }
 
-#[allow(dead_code)]
 /// Whether an overlay is currently shown.
 pub fn is_open() -> bool {
     OVERLAY.with(|o| o.try_borrow().map_or(true, |o| o.is_some()))

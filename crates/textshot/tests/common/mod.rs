@@ -7,18 +7,24 @@
 
 #![allow(dead_code)]
 
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, MutexGuard, Once, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use textshot_core::config::Config;
+use textshot_core::config::{Config, UpdateMode};
 use textshot_core::geometry::{PointI, RectI};
 use textshot_core::layers::{LayerButton, PanelLayout};
 use windows::core::{w, BOOL, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, COLORREF, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM,
+};
 use windows::Win32::Graphics::Gdi::{CreateSolidBrush, UpdateWindow};
+use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
     IsClipboardFormatAvailable, OpenClipboard,
@@ -28,6 +34,9 @@ use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::CF_DIB;
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, OpenInputDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_SWITCHDESKTOP,
+};
+use windows::Win32::System::Threading::{
+    OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
 };
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -46,6 +55,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub const ID_CAPTURE: usize = 1001;
 pub const ID_LAST: usize = 1002;
 pub const WM_TRAY: u32 = WM_APP + 1;
+/// `WM_TIMER` of the main window with this id checks for updates right away
+/// (`app/update.rs`).
+pub const ID_UPDATE_TIMER: usize = 1;
 /// `WM_HOTKEY` ids are the 1-based position in `GlobalAction::ALL`.
 pub const HOTKEY_MAKE_SCREENSHOT: usize = 1;
 pub const HOTKEY_FULL_SCREENSHOT: usize = 2;
@@ -110,7 +122,7 @@ pub fn desktop() -> Option<Desktop> {
 }
 
 /// Settings for a test instance: hotkeys that no regular instance uses, nothing that touches
-/// the registry.
+/// the registry or the network.
 pub fn test_config() -> Config {
     test_config_with_keys(8)
 }
@@ -131,6 +143,7 @@ pub fn test_config_with_keys(first: u8) -> Config {
     hotkeys.last_screenshot = key(3);
     hotkeys.open_folder = key(4);
     cfg.general.autostart = false;
+    cfg.update.mode = UpdateMode::Off;
     cfg
 }
 
@@ -262,12 +275,24 @@ fn parse_panel(line: &str) -> Option<(PanelLayout, usize, usize)> {
 /// A running `textshot.exe` that is closed (and its files removed) when dropped.
 pub struct Instance {
     pub dir: PathBuf,
+    /// The program file the instance runs.
+    pub exe: PathBuf,
     child: Child,
 }
 
 impl Instance {
     /// Starts an instance with `cfg` and waits until its main window exists.
-    pub fn start(_desktop: &Desktop, cfg: &Config) -> Instance {
+    pub fn start(desktop: &Desktop, cfg: &Config) -> Instance {
+        Self::launch(desktop, cfg, false)
+    }
+
+    /// Like [`Instance::start`], but runs a copy of `textshot.exe` in the configuration
+    /// directory, so an update may replace the program file.
+    pub fn start_copy(desktop: &Desktop, cfg: &Config) -> Instance {
+        Self::launch(desktop, cfg, true)
+    }
+
+    fn launch(_desktop: &Desktop, cfg: &Config, copy: bool) -> Instance {
         let dir = unique_dir();
         std::fs::create_dir_all(&dir).expect("cannot create the config directory");
         std::fs::write(
@@ -275,7 +300,16 @@ impl Instance {
             cfg.to_toml().expect("config as TOML"),
         )
         .expect("cannot write config.toml");
-        let child = Command::new(env!("CARGO_BIN_EXE_textshot"))
+        let exe = if copy {
+            let program = dir.join("program");
+            std::fs::create_dir_all(&program).expect("cannot create the program directory");
+            let exe = program.join("textshot.exe");
+            std::fs::copy(env!("CARGO_BIN_EXE_textshot"), &exe).expect("cannot copy textshot.exe");
+            exe
+        } else {
+            PathBuf::from(env!("CARGO_BIN_EXE_textshot"))
+        };
+        let child = Command::new(&exe)
             .arg("--config-dir")
             .arg(&dir)
             .arg("--verbose")
@@ -284,7 +318,7 @@ impl Instance {
             .stderr(Stdio::null())
             .spawn()
             .expect("cannot start textshot.exe");
-        let mut instance = Instance { dir, child };
+        let mut instance = Instance { dir, exe, child };
         // The window exists before the hotkeys are registered and the devices prepared; the log
         // line comes last.
         let started = wait_for(Duration::from_secs(15), || {
@@ -316,9 +350,7 @@ impl Instance {
     }
 
     pub fn main_window(&self) -> Option<HWND> {
-        windows_of(self.pid(), "TextShot.MainWindow")
-            .first()
-            .copied()
+        main_window_of(self.pid())
     }
 
     /// The overlay window, once it is on screen.
@@ -362,12 +394,14 @@ impl Instance {
 
     /// Waits until the log contains `text`; panics with the log otherwise.
     pub fn wait_for_log(&self, text: &str) {
-        let found = wait_for(Duration::from_secs(5), || {
-            self.log().contains(text).then_some(())
-        });
+        self.wait_for_log_within(text, Duration::from_secs(5));
+    }
+
+    pub fn wait_for_log_within(&self, text: &str, timeout: Duration) {
+        let found = wait_for(timeout, || self.log().contains(text).then_some(()));
         assert!(
             found.is_some(),
-            "no `{text}` in the log after 5 s:\n{}",
+            "no `{text}` in the log after {timeout:?}:\n{}",
             self.log()
         );
     }
@@ -541,6 +575,151 @@ pub fn run_cli(config_dir: Option<&Path>, args: &[&str]) -> Output {
         .stdin(Stdio::null())
         .output()
         .expect("cannot run textshot.exe")
+}
+
+/// The main window of the TextShot process `pid`.
+pub fn main_window_of(pid: u32) -> Option<HWND> {
+    windows_of(pid, "TextShot.MainWindow").first().copied()
+}
+
+/// Waits until process `pid` has exited; `false` if it still runs after `timeout`.
+pub fn wait_for_exit(pid: u32, timeout: Duration) -> bool {
+    // SAFETY: the handle is only used for waiting and closed right after.
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
+            return true;
+        };
+        let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
+        let exited = WaitForSingleObject(process, ms) == WAIT_OBJECT_0;
+        let _ = CloseHandle(process);
+        exited
+    }
+}
+
+/// A TextShot process that the test did not start itself (the one an update starts). It is
+/// closed when the value is dropped, and killed if it does not close.
+pub struct Started(pub u32);
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        if let Some(main) = main_window_of(self.0) {
+            post(main, WM_CLOSE, 0, 0);
+        }
+        if wait_for_exit(self.0, Duration::from_secs(5)) {
+            return;
+        }
+        // SAFETY: the handle is only used to end the process and closed right after.
+        unsafe {
+            if let Ok(process) = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, self.0)
+            {
+                let _ = TerminateProcess(process, 1);
+                let _ = WaitForSingleObject(process, 5000);
+                let _ = CloseHandle(process);
+            }
+        }
+    }
+}
+
+/// SHA-256 of `data` as lowercase hex, the form of `update.toml`.
+pub fn sha256_hex(data: &[u8]) -> String {
+    let mut digest = [0u8; 32];
+    // SAFETY: the pseudo-handle needs no setup; both slices are valid for the call.
+    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut digest) }
+        .ok()
+        .expect("SHA-256");
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A minimal HTTP server on the loopback interface that stands in for the GitHub releases: it
+/// serves fixed files, answers 404 for every other path and records the requested paths.
+pub struct FileServer {
+    port: u16,
+    requests: Arc<Mutex<Vec<String>>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl FileServer {
+    /// Serves `files` as `(path, content)`, e.g. `("/update.toml", ...)`.
+    pub fn start(files: Vec<(&str, Vec<u8>)>) -> FileServer {
+        let files: Vec<(String, Vec<u8>)> = files
+            .into_iter()
+            .map(|(path, body)| (path.to_string(), body))
+            .collect();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("cannot listen on loopback");
+        let port = listener.local_addr().expect("local address").port();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = {
+            let (requests, stop) = (requests.clone(), stop.clone());
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let Ok(mut stream) = stream else { continue };
+                    let Some(path) = request_path(&mut stream) else {
+                        continue;
+                    };
+                    let body = files.iter().find(|(p, _)| *p == path).map(|(_, b)| b);
+                    requests.lock().unwrap().push(path);
+                    let (status, body) = match body {
+                        Some(body) => ("200 OK", body.as_slice()),
+                        None => ("404 Not Found", &b""[..]),
+                    };
+                    let head = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Type: \
+                         application/octet-stream\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes());
+                    let _ = stream.write_all(body);
+                }
+            })
+        };
+        FileServer {
+            port,
+            requests,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    pub fn url(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{path}", self.port)
+    }
+
+    /// The paths requested so far, in order.
+    pub fn requests(&self) -> Vec<String> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+impl Drop for FileServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        // Wakes the blocking accept.
+        let _ = TcpStream::connect(("127.0.0.1", self.port));
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Reads an HTTP request head and returns its path.
+fn request_path(stream: &mut TcpStream) -> Option<String> {
+    stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    let mut head = Vec::new();
+    let mut buf = [0u8; 1024];
+    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+        let n = stream.read(&mut buf).ok()?;
+        if n == 0 {
+            return None;
+        }
+        head.extend_from_slice(&buf[..n]);
+    }
+    let head = String::from_utf8_lossy(&head);
+    head.split_whitespace().nth(1).map(str::to_string)
 }
 
 /// The duration at the end of the last log line that contains `prefix`, for lines written as

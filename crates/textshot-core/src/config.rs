@@ -6,6 +6,7 @@ use crate::hotkey::{self, Hotkey, Modifiers};
 use crate::naming::ImageFormat;
 use crate::search::DEFAULT_SEARCH_TEMPLATE;
 use crate::tesseract::TesseractOptions;
+use crate::update::{Version, DEFAULT_MANIFEST_URL};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -29,6 +30,7 @@ pub struct Config {
     pub ocr: OcrConfig,
     pub save: SaveConfig,
     pub search: SearchConfig,
+    pub update: UpdateConfig,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -519,6 +521,43 @@ impl Default for SearchConfig {
     }
 }
 
+/// How TextShot handles new releases.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateMode {
+    /// Download a new release in the background and restart into it when TextShot is idle.
+    #[default]
+    Auto,
+    /// Only offer the new release in the tray menu.
+    Notify,
+    /// Never contact the update server on its own; the tray menu can still check.
+    Off,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateConfig {
+    pub mode: UpdateMode,
+    /// Address of the `update.toml` manifest; empty uses the GitHub releases of TextShot.
+    pub url: String,
+    /// Version whose installation last restarted TextShot; keeps a broken release from being
+    /// installed over and over. Managed by the program.
+    pub attempted_version: String,
+}
+
+impl UpdateConfig {
+    pub fn manifest_url(&self) -> &str {
+        match self.url.trim() {
+            "" => DEFAULT_MANIFEST_URL,
+            url => url,
+        }
+    }
+
+    pub fn attempted(&self) -> Option<Version> {
+        self.attempted_version.parse().ok()
+    }
+}
+
 impl Config {
     pub fn to_toml(&self) -> Result<String, ConfigError> {
         Ok(toml::to_string_pretty(self)?)
@@ -756,6 +795,27 @@ mod tests {
         let text = c.to_toml().unwrap();
         assert!(text.contains("layers_open = true"));
         assert!(Config::from_toml(&text).unwrap().general.layers_open);
+    }
+
+    #[test]
+    fn updates_install_automatically_from_github_unless_configured() {
+        let c = Config::from_toml("[general]\nprewarm = false\n").unwrap();
+        assert_eq!(c.update.mode, UpdateMode::Auto);
+        assert_eq!(c.update.manifest_url(), DEFAULT_MANIFEST_URL);
+        assert_eq!(c.update.attempted(), None);
+
+        let c = Config::from_toml(
+            "[update]\nmode = \"notify\"\nurl = \" http://127.0.0.1:9/u.toml \"\nattempted_version = \"1.2.3\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.update.mode, UpdateMode::Notify);
+        assert_eq!(c.update.manifest_url(), "http://127.0.0.1:9/u.toml");
+        assert_eq!(c.update.attempted(), Some("1.2.3".parse().unwrap()));
+        assert!(Config::from_toml("[update]\nmode = \"sometimes\"\n").is_err());
+
+        let mut off = Config::default();
+        off.update.mode = UpdateMode::Off;
+        assert!(off.to_toml().unwrap().contains("mode = \"off\""));
     }
 
     #[test]
