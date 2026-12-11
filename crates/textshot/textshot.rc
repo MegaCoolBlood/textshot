@@ -1,11 +1,14 @@
 #include <winres.h>
 
+// build.rs defines the TEXTSHOT_VERSION* macros from Cargo.toml and TEXTSHOT_MANIFEST as the path of
+// textshot.manifest with that version filled in.
+
 1 ICON "assets/textshot.ico"
-1 RT_MANIFEST "textshot.manifest"
+1 RT_MANIFEST TEXTSHOT_MANIFEST
 
 1 VERSIONINFO
-FILEVERSION 0,1,0,0
-PRODUCTVERSION 0,1,0,0
+FILEVERSION TEXTSHOT_VERSION_MAJOR,TEXTSHOT_VERSION_MINOR,TEXTSHOT_VERSION_PATCH,0
+PRODUCTVERSION TEXTSHOT_VERSION_MAJOR,TEXTSHOT_VERSION_MINOR,TEXTSHOT_VERSION_PATCH,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -15,12 +18,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "MEGACoolBlood"
             VALUE "FileDescription", "TextShot - screenshot, annotation and OCR"
-            VALUE "FileVersion", "0.1.0"
+            VALUE "FileVersion", TEXTSHOT_VERSION
             VALUE "InternalName", "textshot"
             VALUE "LegalCopyright", "MIT License"
             VALUE "OriginalFilename", "textshot.exe"
             VALUE "ProductName", "TextShot"
-            VALUE "ProductVersion", "0.1.0"
+            VALUE "ProductVersion", TEXTSHOT_VERSION
         END
     END
     BLOCK "VarFileInfo"

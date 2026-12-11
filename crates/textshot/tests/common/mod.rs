@@ -19,12 +19,15 @@ use std::time::{Duration, Instant};
 use textshot_core::config::{Config, UpdateMode};
 use textshot_core::geometry::{PointI, RectI};
 use textshot_core::layers::{LayerButton, PanelLayout};
-use windows::core::{w, BOOL, PCWSTR};
+use windows::core::{w, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, COLORREF, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{CreateSolidBrush, UpdateWindow};
 use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
+use windows::Win32::Storage::FileSystem::{
+    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
+};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
     IsClipboardFormatAvailable, OpenClipboard,
@@ -628,6 +631,63 @@ pub fn sha256_hex(data: &[u8]) -> String {
         .ok()
         .expect("SHA-256");
     digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The versions in the version resource of a program file (what Explorer shows in its properties).
+pub struct VersionResource {
+    /// The numeric file version, `major.minor.patch.build`.
+    pub fixed: String,
+    /// The `FileVersion` string.
+    pub file: String,
+    /// The `ProductVersion` string.
+    pub product: String,
+}
+
+/// Reads the version resource of `exe`.
+pub fn version_resource(exe: &Path) -> VersionResource {
+    let path = HSTRING::from(exe);
+    // SAFETY: `data` has the size GetFileVersionInfoSizeW asked for; VerQueryValueW returns
+    // pointers into `data` with their length, and they are only read while `data` lives.
+    unsafe {
+        let size = GetFileVersionInfoSizeW(&path, None);
+        assert!(size > 0, "{} has no version resource", exe.display());
+        let mut data = vec![0u8; size as usize];
+        GetFileVersionInfoW(&path, None, size, data.as_mut_ptr().cast())
+            .expect("GetFileVersionInfoW");
+        let query = |block: &str| {
+            let (mut value, mut len) = (std::ptr::null_mut(), 0u32);
+            let found = VerQueryValueW(
+                data.as_ptr().cast(),
+                &HSTRING::from(block),
+                &mut value,
+                &mut len,
+            );
+            assert!(
+                found.as_bool() && !value.is_null(),
+                "no {block} in the version resource"
+            );
+            (value, len as usize)
+        };
+        let text = |name: &str| {
+            let (value, len) = query(&format!("\\StringFileInfo\\040904B0\\{name}"));
+            let chars = std::slice::from_raw_parts(value.cast::<u16>(), len);
+            String::from_utf16_lossy(chars)
+                .trim_end_matches('\0')
+                .to_string()
+        };
+        let fixed = &*query("\\").0.cast::<VS_FIXEDFILEINFO>();
+        VersionResource {
+            fixed: format!(
+                "{}.{}.{}.{}",
+                fixed.dwFileVersionMS >> 16,
+                fixed.dwFileVersionMS & 0xffff,
+                fixed.dwFileVersionLS >> 16,
+                fixed.dwFileVersionLS & 0xffff
+            ),
+            file: text("FileVersion"),
+            product: text("ProductVersion"),
+        }
+    }
 }
 
 /// A minimal HTTP server on the loopback interface that stands in for the GitHub releases: it

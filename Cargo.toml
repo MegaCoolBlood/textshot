@@ -4,7 +4,7 @@ members = ["crates/textshot-core", "crates/textshot-ocr", "crates/textshot"]
 default-members = ["crates/textshot"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.1.0"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"

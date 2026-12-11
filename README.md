@@ -99,8 +99,8 @@ menu then offers **Install TextShot x.y.z**) and *Off*. The folder of `textshot.
 it under `C:\Program Files` without administrator rights. A failed download or installation is tried again later
 (after an hour, or with the next check). Nothing is installed while `config.toml` cannot be written, and a release
 whose new program does not start as that version is not installed again automatically.
-Pre-releases are not offered, because they are never the latest release. Builds from before the first GitHub
-release have no updater; install that release once by hand.
+Pre-releases are not offered, because they are never the latest release. Versions before 1.1.0 have no updater;
+install 1.1.0 or newer once by hand as described under [Install](#install).
 
 ## Performance
 
@@ -148,19 +148,20 @@ cargo test -p textshot --test end_to_end -- --ignored
 
 ### Publishing a release
 
-1. Raise `version` in the root `Cargo.toml` (e.g. `1.1.0`; it must be new, the tag `v1.0.0` already exists) and
-   rename `## [Unreleased]` in `CHANGELOG.md` to `## [1.1.0] - <date>` (a new empty `## [Unreleased]` goes above it).
+1. Raise `version` in the root `Cargo.toml` (e.g. `1.2.0`; it must be new, never reuse a version or tag) and
+   rename `## [Unreleased]` in `CHANGELOG.md` to `## [1.2.0] - <date>` (a new empty `## [Unreleased]` goes above it).
+   The version resource of `textshot.exe` follows `Cargo.toml` on its own.
 2. Merge into `dev`, let CI pass, merge into `main`.
 3. Tag the `main` commit and push the tag:
 
    ```powershell
-   git tag v1.1.0
-   git push origin v1.1.0
+   git tag v1.2.0
+   git push origin v1.2.0
    ```
 
 The [release workflow](.github/workflows/release.yml) checks that the tag matches the version, runs the tests,
 builds the zip, `textshot.exe` and `update.toml` and publishes the GitHub release with the CHANGELOG section as its
-text. Installed copies pick it up with their next check. A version with a hyphen (`1.1.0-beta.1`) becomes a
+text. Installed copies pick it up with their next check. A version with a hyphen (`1.2.0-beta.1`) becomes a
 pre-release, which installed copies ignore.
 
 ## Command line
