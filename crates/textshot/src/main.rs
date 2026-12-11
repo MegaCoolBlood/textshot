@@ -68,6 +68,7 @@ fn main() -> ExitCode {
         app::Launch {
             capture: cli.capture,
             quit: cli.quit,
+            after_update: cli.after_update,
         },
     ) {
         Ok(()) => ExitCode::SUCCESS,

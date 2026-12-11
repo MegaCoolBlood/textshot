@@ -5,7 +5,7 @@ use crate::win::form::{self, notify, Dlg, Handler, Template, IDCANCEL, IDOK};
 use crate::win::hotkey_edit::HKN_CHANGED;
 use crate::win::{dialogs, shell};
 use std::path::{Path, PathBuf};
-use textshot_core::config::{CaptureAction, Config, GlobalAction, OcrEngineKind};
+use textshot_core::config::{CaptureAction, Config, GlobalAction, OcrEngineKind, UpdateMode};
 use textshot_core::hotkey::{Hotkey, VK_SNAPSHOT};
 use textshot_core::tesseract::TesseractOptions;
 use textshot_ocr::LanguageInfo;
@@ -26,6 +26,7 @@ const ID_REVEAL: u16 = 116;
 const ID_COPY_TEXT: u16 = 117;
 const ID_SEARCH_URL: u16 = 118;
 const ID_OPEN_SETTINGS: u16 = 119;
+const ID_UPDATE_MODE: u16 = 120;
 
 const ID_ENGINE: u16 = 130;
 const ID_WINDOWS_LANGUAGE: u16 = 131;
@@ -52,6 +53,9 @@ const PAGE_CAPTURE: usize = 2;
 const PAGE_TEXT: usize = 3;
 
 const AUTOMATIC_LANGUAGE: &str = "Automatic (languages of your profile)";
+/// Choices of the update combo box, in the order of `UPDATE_MODES`.
+const UPDATE_MODE_NAMES: [&str; 3] = ["Install automatically", "Notify only", "Off"];
+const UPDATE_MODES: [UpdateMode; 3] = [UpdateMode::Auto, UpdateMode::Notify, UpdateMode::Off];
 /// Id of the temporary registration that tests whether a hotkey is free.
 const PROBE_HOTKEY_ID: i32 = 0x7F01;
 
@@ -103,7 +107,18 @@ fn template() -> Template {
         (106, 154, 252, 10),
     );
     t.edit(ID_SEARCH_URL, (106, 166, 252, 13));
-    t.button(ID_OPEN_SETTINGS, "Open settings folder", (98, 194, 100, 14));
+    t.group("Updates", (98, 190, 268, 46));
+    t.row_label(0, "New versions", (106, 204, 66, 12));
+    t.combo_list(ID_UPDATE_MODE, (176, 203, 182, 60));
+    t.label(
+        0,
+        &format!(
+            "Installed version: {}. Updates come from the GitHub releases.",
+            env!("CARGO_PKG_VERSION")
+        ),
+        (106, 221, 252, 10),
+    );
+    t.button(ID_OPEN_SETTINGS, "Open settings folder", (98, 242, 100, 14));
 
     t.set_tag(page_tag(PAGE_GLOBAL));
     t.group("Global hotkeys", (98, 6, 268, 104));
@@ -278,6 +293,9 @@ impl Dialog {
                 dlg.slider_setup(ID_JPEG, 1, 100, i32::from(cfg.save.jpeg_quality));
                 self.update_slider_labels(dlg);
                 dlg.set_text(ID_SEARCH_URL, &cfg.search.url_template);
+                let names: Vec<String> = UPDATE_MODE_NAMES.iter().map(|n| n.to_string()).collect();
+                let selected = UPDATE_MODES.iter().position(|m| *m == cfg.update.mode);
+                dlg.combo_set(ID_UPDATE_MODE, &names, selected);
             }
             PAGE_GLOBAL => {
                 for (i, action) in GlobalAction::ALL.iter().enumerate() {
@@ -346,6 +364,7 @@ impl Dialog {
                 self.cfg.general.dim_alpha = defaults.general.dim_alpha;
                 self.cfg.save = defaults.save;
                 self.cfg.search = defaults.search;
+                self.cfg.update.mode = defaults.update.mode;
             }
             PAGE_GLOBAL => self.cfg.hotkeys.global = defaults.hotkeys.global,
             PAGE_CAPTURE => self.cfg.hotkeys.capture = defaults.hotkeys.capture,
@@ -506,6 +525,12 @@ impl Handler for Dialog {
         cfg.general.prewarm = dlg.checked(ID_PREWARM);
         cfg.save.reveal_in_explorer = dlg.checked(ID_REVEAL);
         cfg.save.copy_ocr_text = dlg.checked(ID_COPY_TEXT);
+        if let Some(mode) = dlg
+            .combo_selected(ID_UPDATE_MODE)
+            .and_then(|i| UPDATE_MODES.get(i))
+        {
+            cfg.update.mode = *mode;
+        }
         cfg.ocr.engine = if dlg.combo_selected(ID_ENGINE) == Some(1) {
             OcrEngineKind::Tesseract
         } else {
@@ -627,6 +652,8 @@ mod tests {
             dlg.combo_select(ID_ENGINE, Some(1));
             send_notification(dlg, ID_ENGINE, notify::SELECTION_CHANGED);
             assert!(!is_enabled(dlg, ID_WINDOWS_LANGUAGE));
+            assert_eq!(dlg.combo_selected(ID_UPDATE_MODE), Some(0));
+            dlg.combo_select(ID_UPDATE_MODE, Some(2));
             assert_eq!(dlg.text(ID_DIM_VALUE), "50 %");
             assert_eq!(dlg.text(ID_JPEG_VALUE), "70");
             press(dlg, IDOK);
@@ -646,6 +673,7 @@ mod tests {
         assert_eq!(result.ocr.engine, OcrEngineKind::Tesseract);
         assert_eq!(result.ocr.auto_enhance, !defaults.ocr.auto_enhance);
         assert_eq!(result.ocr.tesseract_path, "C:\\tools\\tesseract.exe");
+        assert_eq!(result.update.mode, UpdateMode::Off);
         assert_eq!(result.hotkeys, defaults.hotkeys);
     }
 
@@ -722,13 +750,16 @@ mod tests {
         cfg.search.url_template = "https://example.org/?q={query}".into();
         cfg.hotkeys.global.open_folder = Hotkey::new(Modifiers::CTRL, 0x41);
         cfg.ocr.auto_enhance = !defaults.ocr.auto_enhance;
+        cfg.update.mode = UpdateMode::Notify;
 
         let result = run(cfg.clone(), |dlg| {
+            assert_eq!(dlg.combo_selected(ID_UPDATE_MODE), Some(1));
             send_notification(dlg, ID_RESTORE, notify::CLICKED);
             let d = Config::default();
             assert_eq!(dlg.checked(ID_REVEAL), d.save.reveal_in_explorer);
             assert_eq!(dlg.slider_pos(ID_JPEG), i32::from(d.save.jpeg_quality));
             assert_eq!(dlg.text(ID_SEARCH_URL), d.search.url_template);
+            assert_eq!(dlg.combo_selected(ID_UPDATE_MODE), Some(0));
             assert!(dlg.text(ID_STATUS).contains("Defaults restored"));
             press(dlg, IDOK);
         })
@@ -737,6 +768,7 @@ mod tests {
         let mut expected = cfg;
         expected.save = defaults.save;
         expected.search = defaults.search;
+        expected.update.mode = defaults.update.mode;
         assert_eq!(result, expected);
     }
 

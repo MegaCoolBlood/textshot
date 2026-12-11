@@ -47,6 +47,8 @@ pub struct Cli {
     pub help: bool,
     pub version: bool,
     pub config_dir: Option<PathBuf>,
+    /// Internal: started by an update; waits for this process id to exit.
+    pub after_update: Option<u32>,
     pub ocr: Option<OcrArgs>,
 }
 
@@ -67,6 +69,13 @@ impl Cli {
                 "-h" | "--help" => cli.help = true,
                 "-V" | "--version" => cli.version = true,
                 "--config-dir" => cli.config_dir = Some(value("--config-dir")?.into()),
+                "--after-update" => {
+                    let pid = value("--after-update")?;
+                    let pid = pid
+                        .parse()
+                        .map_err(|_| format!("invalid process id `{pid}`"))?;
+                    cli.after_update = Some(pid);
+                }
                 "--engine" | "--lang" | "--psm" | "--oem" | "--no-enhance" | "--list-languages"
                     if cli.ocr.is_none() =>
                 {
@@ -133,6 +142,14 @@ mod tests {
     fn rejects_unknown_and_incomplete_arguments() {
         assert!(parse(&["--nope"]).is_err());
         assert!(parse(&["--config-dir"]).is_err());
+    }
+
+    #[test]
+    fn an_updated_instance_knows_its_predecessor() {
+        let cli = parse(&["--after-update", "4242", "--config-dir", "x"]).unwrap();
+        assert_eq!(cli.after_update, Some(4242));
+        assert!(parse(&["--after-update", "me"]).is_err());
+        assert!(parse(&["--after-update"]).is_err());
     }
 
     #[test]
