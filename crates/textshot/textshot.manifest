@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="MegaCoolBlood.TextShot" version="0.1.0.0"/>
+  <!-- build.rs puts the version from Cargo.toml in place of the placeholder. -->
+  <assemblyIdentity type="win32" name="MegaCoolBlood.TextShot" version="@VERSION@"/>
   <description>TextShot</description>
   <dependency>
     <dependentAssembly>

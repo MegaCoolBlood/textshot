@@ -41,6 +41,20 @@ fn version_and_help_are_printed_to_the_console() {
 }
 
 #[test]
+fn the_file_properties_show_the_version_from_cargo_toml() {
+    let resource = version_resource(std::path::Path::new(env!("CARGO_BIN_EXE_textshot")));
+    let numbers = format!(
+        "{}.{}.{}.0",
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR"),
+        env!("CARGO_PKG_VERSION_PATCH")
+    );
+    assert_eq!(resource.fixed, numbers);
+    assert_eq!(resource.file, env!("CARGO_PKG_VERSION"));
+    assert_eq!(resource.product, env!("CARGO_PKG_VERSION"));
+}
+
+#[test]
 fn unknown_arguments_are_rejected_with_exit_code_2() {
     let output = run_cli(None, &["--no-such-option"]);
     assert_eq!(output.status.code(), Some(2));
