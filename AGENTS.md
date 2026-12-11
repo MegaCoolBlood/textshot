@@ -61,18 +61,57 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 Run all four before every merge into `dev`. CI (`.github/workflows/ci.yml`) runs the same on `windows-latest`.
 
+## Automatic updates
+
+Installed copies update themselves from the GitHub releases; every release is an update for every user.
+
+- **Manifest:** `<repository>/releases/latest/download/update.toml` (`DEFAULT_MANIFEST_URL` in
+  `textshot-core/src/update.rs`, built from `repository` in `Cargo.toml`). GitHub redirects it to the newest release
+  that is neither a draft nor a pre-release; no API, no rate limit. The TOML has `version`, `url` (absolute and pinned
+  to the tag, e.g. `.../releases/download/v1.2.0/textshot.exe`; a relative url resolves against the manifest) and
+  `sha256` of the exe. Only `https` is accepted (`http` only to loopback, for the tests).
+- **Check:** a worker thread (`crates/textshot/src/app/update.rs`) fetches the manifest 60 s after the start, then
+  every 12 h, after a failure again in 1 h; the tray menu item checks at once. Downloads go through WinINet
+  (`win/http.rs`, honours the user's proxy, PAC and NTLM), are capped (manifest 64 KB, exe 64 MB) and are accepted
+  only with the announced SHA-256 (`win/hash.rs`, CNG) and an `MZ` header. Never a downgrade (`decide()` in core).
+- **Install:** only from the update timer (`WM_TIMER`, id 1) and only while `App::busy()` is false (no overlay,
+  dialog, modal loop or OCR job); otherwise it retries every 60 s. It first saves `[update] attempted_version` (no
+  install if the config cannot be written), writes `textshot.exe.new`, renames the running exe to `.old` and the new
+  file into its place (rolled back on failure), starts it with `--after-update <pid>` (plus `--config-dir` and
+  `--verbose` when set) and exits. The new instance waits up to 15 s for the old pid, deletes `.old`/`.new`, clears
+  `attempted_version` once it runs that version or a newer one and shows a balloon.
+- **Loop guard:** automatic checks do not install a version that is already `attempted_version` (it did not start as
+  that version); a manual check still does.
+- **Modes** (`[update] mode`): `auto` (default), `notify` (tray item "Install TextShot x.y.z"), `off`. A mode change
+  during a running check is honoured when its result arrives. `[update] url` overrides the manifest (tests).
+- **Releases** are made by `.github/workflows/release.yml` from a `v<version>` tag; `scripts/package.ps1` writes
+  `dist/textshot.exe` and `dist/update.toml`.
+- **Compatibility:** copies in the field only know the current contract. Keep the asset names `textshot.exe` and
+  `update.toml`, the `releases/latest/download` address, the manifest fields and the `--after-update` flag working;
+  change them only with a transition release that understands both. Builds before 1.1.0 have no updater.
+- **Tests:** decisions and parsing are unit tested in core; `crates/textshot/tests/end_to_end.rs` runs real updates
+  against a loopback `FileServer` (replace and restart, checksum rejection, unwritable config, notify mode).
+
 ## Releasing
 
 Installed copies update themselves from `releases/latest/download/update.toml`, so a published release reaches
-every user: only release from a green `main`.
+every user: only release from a green `main`, and **only after the user confirmed it**.
+
+- After finishing a change for the user (a `feat`, `fix` or `perf` merged into `main`), **ask the user actively**
+  (with the question tool, not just in passing) whether a new release should be published, and propose the version
+  (patch for fixes, minor for features, see semver). Never create or push a release tag without that confirmation.
+- The version lives only in the root `Cargo.toml` (`[workspace.package]`); `build.rs` derives the exe's version
+  resource and manifest version from it.
 
 1. On a `chore/release-x.y.z` branch: raise `version` in the root `Cargo.toml` (semver, never reuse a version or
-   tag) and rename `## [Unreleased]` in `CHANGELOG.md` to `## [x.y.z] - YYYY-MM-DD` above a new empty
-   `## [Unreleased]`. Commit `chore(release): x.y.z`, merge into `dev`, then into `main`.
+   tag; build once so `Cargo.lock` follows) and rename `## [Unreleased]` in `CHANGELOG.md` to
+   `## [x.y.z] - YYYY-MM-DD` above a new empty `## [Unreleased]`. Commit `chore(release): x.y.z`, merge into `dev`,
+   then into `main`.
 2. `git tag vx.y.z` on that `main` commit and `git push origin vx.y.z`. `.github/workflows/release.yml` checks the
-   tag against the version, tests, packages and publishes the release; a version with `-` becomes a pre-release,
-   which installed copies ignore.
-3. Never delete or replace the assets of a published release; publish a fixed version instead.
+   tag against the version, tests, packages and publishes the release with the version's CHANGELOG section as notes;
+   a version with `-` becomes a pre-release, which installed copies ignore.
+3. Check the run and `releases/latest/download/update.toml` (it must name the new version and its tag).
+4. Never delete or replace the assets of a published release; publish a fixed version instead.
 
 ## Coding rules
 
