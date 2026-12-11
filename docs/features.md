@@ -10,7 +10,7 @@ implemented **and** verified in the Rust rewrite. "Improvement" items go beyond 
 - [x] Per-monitor-v2 DPI awareness, multi-monitor, negative virtual-desktop coordinates
 - [x] Settings persistence (original: `settings.ini`), import of the legacy `settings.ini`
 - [x] Autostart toggle (original installer wrote `HKCU\...\Run`): option in the dialog; the Run-key entry is covered by a registry round-trip test, the sign-in itself was not tried
-- [x] Improvement: automatic updates from the GitHub releases (install automatically, notify only or off; tray menu entry "Check for updates"); the download is checked with SHA-256, installed only while TextShot is idle and a release that does not start as its version is not installed again (download, replacement, restart, checksum rejection and notify mode verified end to end against a local HTTP server; against GitHub only the "no release yet" answer through the corporate proxy, as no release with an updater exists yet)
+- [x] Improvement: automatic updates from the GitHub releases (install automatically, notify only or off; tray menu entry "Check for updates"); the download is checked with SHA-256, installed only while TextShot is idle and a release that does not start as its version is not installed again (download, replacement, restart, checksum rejection and notify mode verified end to end against a local HTTP server; against GitHub through the corporate proxy a 1.0.1 build found release 1.1.0 by itself 60 s after its start, installed it and restarted as 1.1.0)
 
 ## Global hotkeys (defaults of the original)
 - [x] Make screenshot - `PrintScreen`
