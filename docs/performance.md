@@ -13,9 +13,9 @@ at the end.
 | Mouse move -> repainted selection | < 1 frame (16 ms), GPU composited | **one repaint per refresh**: 200 posted mouse moves produced 197 frames in 3.3 s (median 15.75 ms per frame including the wait for the vertical blank), so every move is painted within one refresh at 60 Hz |
 | Copy image to clipboard after confirm | < 50 ms | pixel conversion to the clipboard DIB: **1.0 ms** (1000 x 600), 3.6 ms (1920 x 1080), 13 ms (all three monitors); the PNG format is encoded lazily, only when a program asks for it |
 | Windows OCR of a 1000 x 300 px crop | < 150 ms | **about 40 ms** (4 lines of text); Tesseract needs 370-440 ms for the same crop, including the start of `tesseract.exe` |
-| Idle CPU in the tray | 0 % (no timers, no polling) | **0 ms** of CPU time in 15 s |
+| Idle CPU in the tray | 0 % (no polling; the only timer is the update check a minute after the start and then every 12 hours) | **0 ms** of CPU time in 15 s |
 | Idle working set | < 20 MB | **19 MB** with `prewarm = false` (1.7 MB after a capture, because the working set is trimmed when the graphics are released); **51 MB** with the default `prewarm = true` (the graphics drivers stay loaded), growing to about 120 MB after captures because of the frozen frame and driver buffers |
-| Release exe size | < 3 MB | **1.03 MB** |
+| Release exe size | < 3 MB | **1.22 MB** (1,275,392 bytes; the updater added 84 KB, WinINet and CNG are Windows DLLs) |
 
 ## What makes the capture fast
 

@@ -52,6 +52,15 @@ and the project uses [Semantic Versioning](https://semver.org/).
   controls say that they also change the picked drawing.
 - The list of drawings remembers whether it was open: it comes back in the next capture as the last one left it
   (`layers_open` in the `[general]` section of `config.toml`; closed by default and for older files).
+- Automatic updates from the GitHub releases. TextShot checks a minute after it starts and then every 12 hours,
+  downloads a newer `textshot.exe`, checks its SHA-256 against the release's `update.toml`, waits until no capture,
+  dialog or text recognition is running, replaces its program file and restarts. **Options > General > New
+  versions** chooses *Install automatically* (default), *Notify only* or *Off*; the tray menu has **Check for
+  updates** (`[update]` in `config.toml`). A release whose new program does not start as that version is not
+  installed again automatically, so a broken release cannot restart TextShot over and over.
+- Pushing a tag `v<version>` publishes a GitHub release (workflow `release.yml`): zip, `textshot.exe`,
+  `update.toml` and the CHANGELOG section of the version as release notes (`scripts/release-notes.ps1`).
+  `scripts/package.ps1` also writes `dist\textshot.exe` and `dist\update.toml` and honours `CARGO_TARGET_DIR`.
 
 ### Changed
 - The right mouse button no longer cancels a capture; it did so anywhere in the overlay and threw the drawings

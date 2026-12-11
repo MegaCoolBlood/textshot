@@ -15,9 +15,10 @@ mod common;
 use std::time::Duration;
 
 use common::*;
+use textshot_core::config::{Config, UpdateMode};
 use textshot_core::geometry::PointI;
 use textshot_core::layers::LayerButton;
-use windows::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_LBUTTONUP};
+use windows::Win32::UI::WindowsAndMessaging::{WM_CLOSE, WM_LBUTTONUP, WM_TIMER};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -1219,4 +1220,184 @@ fn a_restyled_drawing_is_exported_with_its_new_transparency() {
 
     assert!(export(false) > 0, "the block is missing");
     assert_eq!(export(true), 0, "the block is still visible");
+}
+
+/// `update.toml` of a release `version` whose program is `program`, served next to it.
+fn manifest(version: &str, program: &[u8]) -> Vec<u8> {
+    format!(
+        "version = \"{version}\"\nurl = \"textshot.exe\"\nsha256 = \"{}\"\n",
+        sha256_hex(program)
+    )
+    .into_bytes()
+}
+
+/// Settings of an instance that looks for updates on `server` instead of GitHub.
+fn update_config(server: &FileServer, mode: UpdateMode) -> Config {
+    let mut cfg = test_config();
+    cfg.update.mode = mode;
+    cfg.update.url = server.url("/update.toml");
+    cfg
+}
+
+/// The process id in the newest "is running (pid N)" line of `log` that is not `other_than`.
+fn running_pid(log: &str, other_than: u32) -> Option<u32> {
+    log.lines()
+        .rev()
+        .filter_map(|l| {
+            l.split("is running (pid ")
+                .nth(1)?
+                .split(')')
+                .next()?
+                .parse()
+                .ok()
+        })
+        .find(|pid| *pid != other_than)
+}
+
+/// `<exe>.<suffix>`, the files an update keeps next to the program.
+fn beside(exe: &std::path::Path, suffix: &str) -> std::path::PathBuf {
+    let mut name = exe.as_os_str().to_owned();
+    name.push(format!(".{suffix}"));
+    name.into()
+}
+
+#[test]
+fn an_update_replaces_the_program_and_starts_the_new_version() {
+    let Some(desktop) = desktop() else { return };
+    let program = std::fs::read(env!("CARGO_BIN_EXE_textshot")).unwrap();
+    let mut release = program.clone();
+    release.extend_from_slice(b"TextShot end-to-end update");
+    let server = FileServer::start(vec![
+        ("/update.toml", manifest("99.0.0", &release)),
+        ("/textshot.exe", release.clone()),
+    ]);
+    let mut app = Instance::start_copy(&desktop, &update_config(&server, UpdateMode::Auto));
+    let old_pid = app.pid();
+
+    // The timer message the instance gets after its start delay: it downloads 99.0.0, puts it
+    // in place of its program file, starts it and exits.
+    post(app.main_window().unwrap(), WM_TIMER, ID_UPDATE_TIMER, 0);
+    let exited = wait_for(20 * SECOND, || (!app.is_running()).then_some(()));
+    assert!(
+        exited.is_some(),
+        "the instance did not restart:\n{}",
+        app.log()
+    );
+    let new_pid = wait_for(20 * SECOND, || running_pid(&app.log(), old_pid))
+        .unwrap_or_else(|| panic!("the new version did not start:\n{}", app.log()));
+    let new = Started(new_pid);
+    let log = app.log();
+    assert!(
+        log.contains("installed TextShot 99.0.0; restarting"),
+        "{log}"
+    );
+    assert_eq!(server.requests(), ["/update.toml", "/textshot.exe"]);
+    assert!(
+        std::fs::read(&app.exe).unwrap() == release,
+        "the program was not replaced"
+    );
+    assert!(
+        !beside(&app.exe, "old").exists(),
+        "the old program was not removed:\n{log}"
+    );
+    assert!(!beside(&app.exe, "new").exists());
+
+    // The "new" program still reports the old version: the update is not tried again, which
+    // keeps a broken release from restarting TextShot over and over.
+    assert!(
+        log.contains("it is not installed again automatically"),
+        "{log}"
+    );
+    let config = std::fs::read_to_string(app.dir.join("config.toml")).unwrap();
+    assert!(
+        config.contains("attempted_version = \"99.0.0\""),
+        "{config}"
+    );
+    let main = main_window_of(new.0).expect("main window of the new version");
+    post(main, WM_TIMER, ID_UPDATE_TIMER, 0);
+    app.wait_for_log_within("did not start as that version; skipping it", 20 * SECOND);
+    assert_eq!(
+        server.requests().len(),
+        3,
+        "the release was downloaded again"
+    );
+    assert!(main_window_of(new.0).is_some(), "the new version exited");
+}
+
+#[test]
+fn a_download_that_does_not_match_its_checksum_is_not_installed() {
+    let Some(desktop) = desktop() else { return };
+    let program = std::fs::read(env!("CARGO_BIN_EXE_textshot")).unwrap();
+    let mut tampered = program.clone();
+    tampered.extend_from_slice(b"tampered");
+    let server = FileServer::start(vec![
+        ("/update.toml", manifest("99.0.0", &program)),
+        ("/textshot.exe", tampered),
+    ]);
+    let mut app = Instance::start_copy(&desktop, &update_config(&server, UpdateMode::Auto));
+
+    post(app.main_window().unwrap(), WM_TIMER, ID_UPDATE_TIMER, 0);
+    app.wait_for_log_within("does not match its checksum", 20 * SECOND);
+    assert!(app.is_running());
+    assert!(
+        std::fs::read(&app.exe).unwrap() == program,
+        "the program was changed"
+    );
+    assert!(!beside(&app.exe, "old").exists() && !beside(&app.exe, "new").exists());
+    let config = std::fs::read_to_string(app.dir.join("config.toml")).unwrap();
+    assert!(!config.contains("99.0.0"), "{config}");
+}
+
+#[test]
+fn nothing_is_installed_while_the_settings_cannot_be_saved() {
+    let Some(desktop) = desktop() else { return };
+    let program = std::fs::read(env!("CARGO_BIN_EXE_textshot")).unwrap();
+    let mut release = program.clone();
+    release.extend_from_slice(b"TextShot end-to-end update");
+    let server = FileServer::start(vec![
+        ("/update.toml", manifest("99.0.0", &release)),
+        ("/textshot.exe", release),
+    ]);
+    let mut app = Instance::start_copy(&desktop, &update_config(&server, UpdateMode::Auto));
+    // Without the saved version the new program could not tell that it came from this
+    // attempt, and a broken release would be installed over and over.
+    let config = app.dir.join("config.toml");
+    let set_read_only = |read_only: bool| {
+        let mut permissions = std::fs::metadata(&config).unwrap().permissions();
+        permissions.set_readonly(read_only);
+        std::fs::set_permissions(&config, permissions).unwrap();
+    };
+    set_read_only(true);
+
+    post(app.main_window().unwrap(), WM_TIMER, ID_UPDATE_TIMER, 0);
+    let refused = wait_for(20 * SECOND, || {
+        app.log()
+            .contains("cannot remember the version being installed")
+            .then_some(())
+    });
+    let running = app.is_running();
+    let unchanged = std::fs::read(&app.exe).unwrap() == program;
+    let leftovers = beside(&app.exe, "old").exists() || beside(&app.exe, "new").exists();
+    set_read_only(false);
+
+    assert!(
+        refused.is_some(),
+        "the install was not refused:\n{}",
+        app.log()
+    );
+    assert!(running, "the instance exited:\n{}", app.log());
+    assert!(unchanged, "the program was changed");
+    assert!(!leftovers, "files were left next to the program");
+}
+
+#[test]
+fn in_notify_mode_a_new_version_is_only_reported() {
+    let Some(desktop) = desktop() else { return };
+    let server = FileServer::start(vec![("/update.toml", manifest("99.0.0", b"MZ"))]);
+    let mut app = Instance::start(&desktop, &update_config(&server, UpdateMode::Notify));
+
+    post(app.main_window().unwrap(), WM_TIMER, ID_UPDATE_TIMER, 0);
+    app.wait_for_log_within("TextShot 99.0.0 is available", 20 * SECOND);
+    assert_eq!(server.requests(), ["/update.toml"]);
+    assert!(app.is_running());
 }

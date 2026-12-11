@@ -48,10 +48,11 @@ pub(super) enum JobResult {
         text: String,
         warning: bool,
     },
+    Update(super::update::Checked),
 }
 
 /// Posts `job` to the main window; the window procedure takes ownership of it.
-fn post(hwnd: isize, job: JobResult) {
+pub(super) fn post(hwnd: isize, job: JobResult) {
     let raw = Box::into_raw(Box::new(job));
     // SAFETY: posting to a window of this process; the pointer is reclaimed by the handler,
     // or here when the message cannot be delivered.
@@ -123,7 +124,7 @@ impl App {
         unsafe {
             let _ = SetForegroundWindow(hwnd);
         }
-        let Some(choice) = dialogs::save_image(hwnd, &folder, &name, format)? else {
+        let Some(choice) = self.modal(|| dialogs::save_image(hwnd, &folder, &name, format))? else {
             return Ok(());
         };
         let quality = self.cfg.borrow().save.jpeg_quality;
@@ -225,9 +226,11 @@ impl App {
             tesseract_options = Some(run.tesseract);
         }
         let hwnd = self.hwnd.get().0 as isize;
+        let job = self.jobs.start();
         std::thread::Builder::new()
             .name("ocr".into())
             .spawn(move || {
+                let _job = job;
                 let result = textshot_ocr::recognize(&config, tesseract_options.as_ref(), &image)
                     .map_err(|e| e.to_string());
                 post(hwnd, JobResult::Text { purpose, result });
@@ -239,6 +242,7 @@ impl App {
     pub(super) fn on_job_done(&self, job: JobResult) {
         let hwnd = self.hwnd.get();
         match job {
+            JobResult::Update(checked) => self.on_update_checked(checked),
             JobResult::Notice { text, warning } => tray::balloon(hwnd, "TextShot", &text, warning),
             JobResult::Text { result: Err(e), .. } => {
                 log::error!("text recognition failed: {e}");
@@ -278,9 +282,11 @@ impl App {
         let before = browser::Foreground::now();
         shell::open(LENS_URL)?;
         let hwnd = self.hwnd.get().0 as isize;
+        let job = self.jobs.start();
         std::thread::Builder::new()
             .name("lens".into())
             .spawn(move || {
+                let _job = job;
                 if let Err(text) = paste_into_lens(&before) {
                     post(
                         hwnd,

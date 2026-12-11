@@ -10,6 +10,7 @@ use crate::win::{autostart, capture, clipboard, shell, wic};
 use anyhow::{anyhow, bail, Context, Result};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use textshot_core::config::{Config, GlobalAction};
@@ -33,12 +34,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
     SetForegroundWindow, TranslateMessage, CW_USEDEFAULT, IDC_ARROW, MSG, WM_APP, WM_COMMAND,
     WM_DESTROY, WM_DESTROYCLIPBOARD, WM_HOTKEY, WM_LBUTTONUP, WM_RBUTTONUP, WM_RENDERALLFORMATS,
-    WM_RENDERFORMAT, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_RENDERFORMAT, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 mod ocr_options;
 mod options;
 mod outputs;
+mod update;
 
 const CLASS_NAME: PCWSTR = w!("TextShot.MainWindow");
 
@@ -50,6 +52,7 @@ const ID_LAST: usize = 1002;
 const ID_OPEN_FOLDER: usize = 1003;
 const ID_SAVE_CLIPBOARD: usize = 1004;
 const ID_OPTIONS: usize = 1006;
+const ID_UPDATE: usize = 1007;
 const ID_EXIT: usize = 1099;
 
 /// Window messages registered with the system.
@@ -80,6 +83,30 @@ enum LastShot {
     Cpu(Arc<Image>, PointI),
 }
 
+/// Background work (text recognition, the Lens helper) that an update restart must not cut off.
+#[derive(Clone, Default)]
+struct Jobs(Arc<AtomicUsize>);
+
+/// Marks a running job until it is dropped at the end of its thread.
+struct JobGuard(Arc<AtomicUsize>);
+
+impl Jobs {
+    fn start(&self) -> JobGuard {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        JobGuard(self.0.clone())
+    }
+
+    fn active(&self) -> bool {
+        self.0.load(Ordering::SeqCst) > 0
+    }
+}
+
+impl Drop for JobGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 pub struct App {
     hwnd: Cell<HWND>,
     cfg: RefCell<Config>,
@@ -88,6 +115,10 @@ pub struct App {
     last: RefCell<Option<LastShot>>,
     /// An options dialog is open; hotkeys and menu commands are ignored meanwhile.
     dialog_open: Cell<bool>,
+    /// Nested modal loops (tray menu, file dialog) that are running.
+    modal: Cell<u32>,
+    jobs: Jobs,
+    update: RefCell<update::UpdateState>,
 }
 
 thread_local! {
@@ -326,6 +357,7 @@ impl App {
     fn show_menu(&self) {
         let cfg = self.cfg.borrow();
         let g = &cfg.hotkeys.global;
+        let (update_label, update_enabled) = self.update_menu_label();
         let items = [
             MenuItem::new(
                 ID_CAPTURE,
@@ -344,10 +376,19 @@ impl App {
                 .enabled(clipboard::has_image()),
             MenuItem::separator(),
             MenuItem::new(ID_OPTIONS, "Options..."),
+            MenuItem::new(ID_UPDATE, update_label).enabled(update_enabled),
             MenuItem::new(ID_EXIT, "Exit"),
         ];
         drop(cfg);
-        tray::show_menu(self.hwnd.get(), &items);
+        self.modal(|| tray::show_menu(self.hwnd.get(), &items));
+    }
+
+    /// Runs a nested modal loop (menu, file dialog) during which no update restart happens.
+    fn modal<R>(&self, f: impl FnOnce() -> R) -> R {
+        self.modal.set(self.modal.get() + 1);
+        let result = f();
+        self.modal.set(self.modal.get() - 1);
+        result
     }
 
     /// Shows the options dialog and applies the result.
@@ -387,8 +428,12 @@ impl App {
             }
         }
         let prewarm = new.general.prewarm;
+        let mode_changed = new.update.mode != self.cfg.borrow().update.mode;
         self.paths.save_config(&new);
         *self.cfg.borrow_mut() = new;
+        if mode_changed {
+            self.update_mode_changed();
+        }
         if prewarm {
             if let Err(e) = self.gfx() {
                 log::warn!("cannot prepare the graphics devices: {e:#}");
@@ -428,6 +473,7 @@ impl App {
             ID_LAST => self.run_action(GlobalAction::LastScreenshot),
             ID_OPEN_FOLDER => self.run_action(GlobalAction::OpenFolder),
             ID_OPTIONS => self.open_options(),
+            ID_UPDATE => self.on_update_menu(),
             ID_SAVE_CLIPBOARD => {
                 if let Err(e) = self.save_clipboard() {
                     log::error!("saving the clipboard image failed: {e:#}");
@@ -482,6 +528,10 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_TRAY => {
             with_app(|a| a.on_tray(loword(lparam.0 as usize).into()));
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == update::ID_UPDATE_TIMER => {
+            with_app(|a| a.on_update_timer());
             LRESULT(0)
         }
         WM_COMMAND => {
@@ -615,11 +665,16 @@ fn create_main_window(app_ptr: *const App, names: &InstanceNames) -> Result<HWND
 pub struct Launch {
     pub capture: bool,
     pub quit: bool,
+    /// Started by an update: the process id of the instance that installed it.
+    pub after_update: Option<u32>,
 }
 
 /// Starts the application, or forwards the request to the instance that is already running.
 pub fn run(paths: AppPaths, launch: Launch) -> Result<()> {
     wic::init_com();
+    if let Some(pid) = launch.after_update {
+        update::wait_for_previous(pid);
+    }
     let names = InstanceNames::of(&paths);
     let Some(_instance) = acquire_instance(&names)? else {
         let hwnd = find_running_window(&names)
@@ -651,6 +706,9 @@ pub fn run(paths: AppPaths, launch: Launch) -> Result<()> {
         gfx: RefCell::new(None),
         last: RefCell::new(None),
         dialog_open: Cell::new(false),
+        modal: Cell::new(0),
+        jobs: Jobs::default(),
+        update: RefCell::new(update::UpdateState::default()),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
     let hwnd = create_main_window(Rc::as_ptr(&app), &names)?;
@@ -665,10 +723,15 @@ pub fn run(paths: AppPaths, launch: Launch) -> Result<()> {
             log::warn!("cannot prepare the graphics devices: {e:#}");
         }
     }
+    app.start_updates(launch.after_update.is_some());
     if launch.capture {
         app.run_action(GlobalAction::MakeScreenshot);
     }
-    log::info!("TextShot {} is running", env!("CARGO_PKG_VERSION"));
+    log::info!(
+        "TextShot {} is running (pid {})",
+        env!("CARGO_PKG_VERSION"),
+        std::process::id()
+    );
 
     // SAFETY: the standard message loop; `msg` is only used by this thread.
     unsafe {
