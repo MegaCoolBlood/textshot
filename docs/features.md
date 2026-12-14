@@ -65,7 +65,7 @@ implemented **and** verified in the Rust rewrite. "Improvement" items go beyond 
 - [x] Copy recognized text (`Ctrl+X`)
 - [ ] Recognize text with options (`Ctrl+T`), with remembered preset (the dialog is verified; the end-to-end key flow with a real Tesseract run is still to be tried)
 - [x] Search the recognized text (`Ctrl+F`); URL template is configurable
-- [x] Google Lens (`Ctrl+G`): image goes to the clipboard, the Lens page is detected by the foreground window and the image is pasted (no mouse click, no temp file)
+- [ ] Google Lens (`Ctrl+G`), pending the final manual browser check: a one-use loopback page submits the selected PNG with the default browser's native multipart form; the clipboard is unchanged, with no input injection or temporary image files. Unit/in-process tests cover the handoff, size limit, rejected requests, deadlines, independent sessions and failed browser launch. A synthetic loopback-form prototype was intercepted in an isolated browser and its PNG verified byte-for-byte. The installed-browser matrix is not yet verified: Chrome automation is blocked by administrator policy. Live Google results were blocked by HTTP 429 after the synthetic upload; no CAPTCHA or policy is bypassed.
 - [x] Tray: Save Clipboard (save the clipboard image with the save dialog)
 - [x] Cancel (`Esc`)
 

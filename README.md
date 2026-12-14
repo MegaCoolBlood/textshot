@@ -78,6 +78,19 @@ the picked drawing (where applicable) and the pen. One slider drag is one undo s
 
 The global and in-capture hotkeys can be changed in the options dialog.
 
+### Google Lens
+
+`Ctrl+G` sends the selected, annotated image to Google through your default browser's normal file-upload form.
+TextShot briefly serves an in-memory page on `127.0.0.1`, protected by a random one-use address. The browser submits
+the PNG directly to Google Lens; there is no simulated paste, window-title detection or fixed page-loading delay.
+**The clipboard is left unchanged.** TextShot writes no temporary image or HTML file and uses no image-hosting service.
+
+The local handoff closes after delivery or after 120 seconds. PNGs larger than 20 MiB are rejected with a message,
+not silently resized. JavaScript must be enabled in the browser. Google may still ask for consent, sign-in or a
+CAPTCHA, or reject a request due to rate limits; TextShot neither bypasses these prompts nor uploads again automatically.
+This uses Google's web upload interface, not a guaranteed public API. A local handoff succeeding does not mean
+Google has returned search results. If the browser cannot submit the image, save it in TextShot and upload it manually.
+
 ## Install
 
 Download `textshot-<version>-windows-x64.zip` from the

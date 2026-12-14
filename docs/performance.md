@@ -15,7 +15,14 @@ at the end.
 | Windows OCR of a 1000 x 300 px crop | < 150 ms | **about 40 ms** (4 lines of text); Tesseract needs 370-440 ms for the same crop, including the start of `tesseract.exe` |
 | Idle CPU in the tray | 0 % (no polling; the only timer is the update check a minute after the start and then every 12 hours) | **0 ms** of CPU time in 15 s |
 | Idle working set | < 20 MB | **19 MB** with `prewarm = false` (1.7 MB after a capture, because the working set is trimmed when the graphics are released); **51 MB** with the default `prewarm = true` (the graphics drivers stay loaded), growing to about 120 MB after captures because of the frozen frame and driver buffers |
-| Release exe size | < 3 MB | **1.22 MB** (1,275,392 bytes; the updater added 84 KB, WinINet and CNG are Windows DLLs) |
+| Release exe size | < 3 MB | **1.25 MiB** (1,308,672 bytes with the direct Lens handoff; WinINet, Winsock and CNG are Windows DLLs) |
+
+The Lens action encodes its PNG and prepares its local upload page on a worker thread. It no longer samples
+foreground-window titles or waits an arbitrary interval before pasting. Its one-shot loopback listener uses
+blocking socket-readiness waits with an absolute 120-second deadline, and disappears after delivery; no server
+or polling loop remains in the tray. `--verbose` logs PNG encoding, handoff preparation and local delivery times
+without image contents or capability URLs. These are not Google search completion times. A realistic-image
+timing measurement and the installed-browser smoke check are still pending.
 
 ## What makes the capture fast
 

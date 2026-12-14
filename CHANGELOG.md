@@ -5,6 +5,14 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- Google Lens now receives the selected image through a browser-native PNG upload instead of waiting for a
+  matching window title and simulating Ctrl+V. A token-protected, loopback-only handoff keeps the image in memory
+  and closes after delivery or 120 seconds; no temporary image file or external image host is used.
+- The Lens action no longer replaces the clipboard or forces a browser window to the foreground. Encoding,
+  browser-launch and handoff errors are reported; images above 20 MiB PNG are rejected without quality loss.
+  Google consent, CAPTCHA and rate limits remain visible in the browser and are not retried automatically.
+
 ## [1.1.0] - 2026-12-11
 
 The first version published as a GitHub release and the first one that keeps itself up to date: install it once by
