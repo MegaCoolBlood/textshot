@@ -1,7 +1,7 @@
 //! What happens with a finished capture: copy, save, open, text recognition, web search.
 
 use super::ocr_options::{self, Mode, Settings};
-use super::{App, WM_JOB_DONE};
+use super::{App, JobGuard, WM_JOB_DONE};
 use crate::image::Image;
 use crate::overlay::Outcome;
 use crate::win::tray;
@@ -10,23 +10,14 @@ use anyhow::{anyhow, Context, Result};
 use std::ffi::c_void;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use textshot_core::config::CaptureAction;
 use textshot_core::naming::{next_screenshot_name, ImageFormat};
-use textshot_core::search::{is_lens_page_title, search_url, LENS_URL};
+use textshot_core::search::search_url;
 use textshot_ocr::OcrImage;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SetForegroundWindow};
 
-/// How long the Lens page may take to appear before the paste is given up.
-const LENS_TIMEOUT: Duration = Duration::from_secs(20);
-/// A Lens page that was already in front before the browser was asked to open it is trusted
-/// after this long without any change of the foreground window.
-const LENS_ALREADY_OPEN_GRACE: Duration = Duration::from_secs(4);
-/// The page needs a moment after its title appears before it accepts a paste.
-const LENS_SETTLE: Duration = Duration::from_millis(600);
-const LENS_FALLBACK: &str =
-    "The image is on the clipboard. Paste it into the Lens page with Ctrl+V.";
 /// Temporary image files older than this are removed at startup.
 const TEMP_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const TEMP_PREFIX: &str = "screenshot-";
@@ -47,6 +38,10 @@ pub(super) enum JobResult {
     Notice {
         text: String,
         warning: bool,
+    },
+    LensReady {
+        handoff: Result<browser::Handoff, String>,
+        job: JobGuard,
     },
     Update(super::update::Checked),
 }
@@ -243,6 +238,15 @@ impl App {
         let hwnd = self.hwnd.get();
         match job {
             JobResult::Update(checked) => self.on_update_checked(checked),
+            JobResult::LensReady { handoff, job } => {
+                let result = handoff
+                    .map_err(anyhow::Error::msg)
+                    .and_then(|handoff| launch_lens(handoff, job, hwnd.0 as isize, shell::open));
+                if let Err(e) = result {
+                    log::error!("Google Lens failed: {e:#}");
+                    tray::balloon(hwnd, "TextShot", &format!("Google Lens: {e:#}"), true);
+                }
+            }
             JobResult::Notice { text, warning } => tray::balloon(hwnd, "TextShot", &text, warning),
             JobResult::Text { result: Err(e), .. } => {
                 log::error!("text recognition failed: {e}");
@@ -276,44 +280,149 @@ impl App {
         }
     }
 
-    /// Opens Google Lens and pastes the image into the page.
+    /// Prepares the image off the UI thread; the browser owns the eventual Google upload.
     fn search_image(&self, image: Image) -> Result<()> {
-        clipboard::set_image(self.hwnd.get(), Arc::new(image))?;
-        let before = browser::Foreground::now();
-        shell::open(LENS_URL)?;
         let hwnd = self.hwnd.get().0 as isize;
         let job = self.jobs.start();
         std::thread::Builder::new()
             .name("lens".into())
             .spawn(move || {
-                let _job = job;
-                if let Err(text) = paste_into_lens(&before) {
-                    post(
-                        hwnd,
-                        JobResult::Notice {
-                            text,
-                            warning: true,
-                        },
-                    );
-                }
+                let handoff = prepare_lens(&image).map_err(|e| format!("{e:#}"));
+                post(hwnd, JobResult::LensReady { handoff, job });
             })
             .context("cannot start the Lens helper")?;
         Ok(())
     }
 }
 
-fn paste_into_lens(before: &browser::Foreground) -> Result<(), String> {
-    let window = browser::wait_for_foreground_page(
-        before,
-        is_lens_page_title,
-        LENS_TIMEOUT,
-        LENS_ALREADY_OPEN_GRACE,
-    )
-    .ok_or_else(|| format!("The Lens page did not open. {LENS_FALLBACK}"))?;
-    std::thread::sleep(LENS_SETTLE);
-    if !browser::bring_to_front(window) {
-        return Err(format!("Cannot activate the browser. {LENS_FALLBACK}"));
-    }
-    browser::send_ctrl_v();
+fn prepare_lens(image: &Image) -> Result<browser::Handoff> {
+    let began = Instant::now();
+    let png = wic::encode(image, ImageFormat::Png, 100)?;
+    log::debug!(
+        "Lens PNG encoded ({} bytes) in {:?}",
+        png.len(),
+        began.elapsed()
+    );
+    let handoff = browser::Handoff::new(&png)?;
+    log::debug!("Lens handoff prepared in {:?}", began.elapsed());
+    Ok(handoff)
+}
+
+fn launch_lens(
+    handoff: browser::Handoff,
+    job: JobGuard,
+    hwnd: isize,
+    open_browser: impl FnOnce(&str) -> Result<()>,
+) -> Result<()> {
+    // Shell errors include their target. Do not leak the image capability into the log.
+    open_browser(&handoff.url())
+        .map_err(|_| anyhow!("Cannot open the default browser for Lens"))?;
+    std::thread::Builder::new()
+        .name("lens-handoff".into())
+        .spawn(move || {
+            let _job = job;
+            let began = Instant::now();
+            match handoff.serve() {
+                Ok(()) => log::debug!("Lens image handed to the browser in {:?}", began.elapsed()),
+                Err(e) => {
+                    log::warn!("Google Lens handoff failed: {e:#}");
+                    post(
+                        hwnd,
+                        JobResult::Notice {
+                            text: format!("Google Lens: {e:#}. Please try the Lens action again."),
+                            warning: true,
+                        },
+                    );
+                }
+            }
+        })
+        .context("cannot start the local Lens handoff")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Jobs;
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use windows::Win32::Security::Cryptography::{CryptStringToBinaryA, CRYPT_STRING_BASE64};
+    use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
+
+    fn image() -> Image {
+        Image::new(2, 1, vec![0, 0, 255, 255, 0, 255, 0, 255])
+    }
+
+    #[test]
+    fn lens_transfers_the_rendered_image_without_touching_the_clipboard() {
+        // SAFETY: reading a sequence number neither opens nor changes the shared clipboard.
+        let before = unsafe { GetClipboardSequenceNumber() };
+        let jobs = Jobs::default();
+        let handoff = prepare_lens(&image()).unwrap();
+        let url = handoff.url();
+        let tail = url.strip_prefix("http://").unwrap();
+        let (host, path) = tail.split_once('/').unwrap();
+        launch_lens(handoff, jobs.start(), 0, |opened| {
+            assert_eq!(opened, url);
+            Ok(())
+        })
+        .unwrap();
+        assert!(jobs.active());
+        let mut stream = TcpStream::connect(host).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(stream, "GET /{path} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"));
+        let encoded = response
+            .split("atob('")
+            .nth(1)
+            .unwrap()
+            .split('\'')
+            .next()
+            .unwrap();
+        let mut png = vec![0; encoded.len()];
+        let mut length = png.len() as u32;
+        // SAFETY: the decoder receives the full writable buffer and its size.
+        unsafe {
+            CryptStringToBinaryA(
+                encoded.as_bytes(),
+                CRYPT_STRING_BASE64,
+                Some(png.as_mut_ptr()),
+                &mut length,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        png.truncate(length as usize);
+        assert_eq!(png, wic::encode(&image(), ImageFormat::Png, 100).unwrap());
+        let until = Instant::now() + Duration::from_secs(2);
+        while jobs.active() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!jobs.active(), "update guard outlived the handoff");
+        // SAFETY: the same read-only query as above.
+        assert_eq!(unsafe { GetClipboardSequenceNumber() }, before);
+    }
+
+    #[test]
+    fn lens_launch_failure_releases_the_image_and_update_guard() {
+        let handoff = prepare_lens(&image()).unwrap();
+        let url = handoff.url();
+        let host = url
+            .strip_prefix("http://")
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap();
+        let jobs = Jobs::default();
+        let error =
+            launch_lens(handoff, jobs.start(), 0, |_| Err(anyhow!("failed {url}"))).unwrap_err();
+        assert!(!error.to_string().contains(&url));
+        assert!(!jobs.active());
+        assert!(TcpStream::connect(host).is_err());
+    }
 }
