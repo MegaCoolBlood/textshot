@@ -5,6 +5,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-15
+
 ### Fixed
 - Google Lens now receives the selected image through a browser-native PNG upload instead of waiting for a
   matching window title and simulating Ctrl+V. A token-protected, loopback-only handoff keeps the image in memory
