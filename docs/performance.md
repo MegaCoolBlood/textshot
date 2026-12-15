@@ -21,8 +21,9 @@ The Lens action encodes its PNG and prepares its local upload page on a worker t
 foreground-window titles or waits an arbitrary interval before pasting. Its one-shot loopback listener uses
 blocking socket-readiness waits with an absolute 120-second deadline, and disappears after delivery; no server
 or polling loop remains in the tray. `--verbose` logs PNG encoding, handoff preparation and local delivery times
-without image contents or capability URLs. These are not Google search completion times. A realistic-image
-timing measurement and the installed-browser smoke check are still pending.
+without image contents or capability URLs. These are not Google search completion times. The user confirmed
+direct upload and an unchanged clipboard in the final browser smoke check. No realistic-image timing benchmark
+has been recorded.
 
 ## What makes the capture fast
 

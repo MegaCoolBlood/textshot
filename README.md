@@ -118,7 +118,7 @@ install 1.1.0 or newer once by hand as described under [Install](#install).
 ## Performance
 
 Measured with the release build on a three-monitor laptop (5760 x 1311 px): hotkey to visible overlay 40-51 ms (the
-GDI based first version needed about 170 ms), Windows OCR of a text crop about 40 ms, 0 % CPU while idle, 1.2 MB
+GDI based first version needed about 170 ms), Windows OCR of a text crop about 40 ms, 0 % CPU while idle, 1.25 MiB
 executable. Details, budgets and how to measure: [docs/performance.md](docs/performance.md).
 
 `prewarm` in the options keeps the graphics devices ready (default, fastest first frame, about 50 MB idle). Switch
