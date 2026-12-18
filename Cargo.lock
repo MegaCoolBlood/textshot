@@ -195,7 +195,7 @@ dependencies = [
 
 [[package]]
 name = "textshot"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "anyhow",
  "embed-resource",
@@ -208,7 +208,7 @@ dependencies = [
 
 [[package]]
 name = "textshot-core"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "serde",
  "thiserror",
@@ -217,7 +217,7 @@ dependencies = [
 
 [[package]]
 name = "textshot-ocr"
-version = "1.1.1"
+version = "1.1.2"
 dependencies = [
  "log",
  "textshot-core",
