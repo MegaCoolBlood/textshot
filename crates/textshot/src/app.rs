@@ -1,6 +1,6 @@
 //! Application core: the hidden main window, tray icon, global hotkeys and their actions.
 
-use crate::gfx::{Frame, Gfx};
+use crate::gfx::{graphics_loss, Frame, Gfx};
 use crate::image::Image;
 use crate::overlay;
 use crate::paths::AppPaths;
@@ -152,6 +152,20 @@ fn modifiers(m: Modifiers) -> HOT_KEY_MODIFIERS {
 }
 
 impl App {
+    fn new(paths: AppPaths, cfg: Config) -> Self {
+        Self {
+            hwnd: Cell::new(HWND::default()),
+            cfg: RefCell::new(cfg),
+            paths,
+            gfx: RefCell::new(None),
+            last: RefCell::new(None),
+            dialog_open: Cell::new(false),
+            modal: Cell::new(0),
+            jobs: Jobs::default(),
+            update: RefCell::new(update::UpdateState::default()),
+        }
+    }
+
     fn hotkey_id(action: GlobalAction) -> i32 {
         GlobalAction::ALL
             .iter()
@@ -214,15 +228,32 @@ impl App {
             return;
         }
         let result = match action {
-            GlobalAction::MakeScreenshot => self.start_capture(),
+            GlobalAction::MakeScreenshot => self.open_with_retry(Self::start_capture),
             GlobalAction::FullScreenshot => self.copy_full_screenshot(),
             GlobalAction::WindowScreenshot => self.copy_window_screenshot(),
-            GlobalAction::LastScreenshot => self.show_last(),
+            GlobalAction::LastScreenshot => self.open_with_retry(Self::show_last),
             GlobalAction::OpenFolder => self.open_folder(),
         };
         if let Err(e) = result {
             log::error!("{action:?} failed: {e:#}");
             tray::balloon(self.hwnd.get(), "TextShot", &format!("{e:#}"), true);
+        }
+    }
+
+    fn open_with_retry(&self, mut open: impl FnMut(&Self) -> Result<()>) -> Result<()> {
+        let mut retried = false;
+        loop {
+            match open(self) {
+                Err(e) if graphics_loss(&e).is_some() => {
+                    self.discard_graphics();
+                    if retried {
+                        return Err(e);
+                    }
+                    log::warn!("graphics lost, retrying with new devices: {e:#}");
+                    retried = true;
+                }
+                result => return result,
+            }
         }
     }
 
@@ -274,7 +305,16 @@ impl App {
             Box::new(|outcome, settings| {
                 with_app(|a| {
                     a.remember_tool_settings(settings);
-                    a.on_overlay_done(outcome);
+                    match outcome {
+                        Ok(outcome) => a.on_overlay_done(outcome),
+                        Err(e) => {
+                            if graphics_loss(&e).is_some() {
+                                a.discard_graphics();
+                            }
+                            log::error!("overlay failed: {e:#}");
+                            tray::balloon(a.hwnd.get(), "TextShot", &format!("{e:#}"), true);
+                        }
+                    }
                     a.release_graphics();
                 });
             }),
@@ -287,6 +327,17 @@ impl App {
         if self.cfg.borrow().general.prewarm {
             return;
         }
+        self.discard_graphics();
+        // This mode prefers a small footprint over latency: hand the pages of the dropped devices
+        // back to Windows instead of keeping them in the working set.
+        // SAFETY: trimming the working set of the current process has no preconditions.
+        unsafe {
+            let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+        }
+    }
+
+    /// Keep the original pixels if still readable, never a frame tied to a discarded device.
+    fn discard_graphics(&self) {
         let last = self.last.borrow_mut().take();
         let last = match last {
             Some(LastShot::Gpu(gfx, frame)) => {
@@ -304,12 +355,6 @@ impl App {
         };
         *self.last.borrow_mut() = last;
         *self.gfx.borrow_mut() = None;
-        // This mode prefers a small footprint over latency: hand the pages of the dropped devices
-        // back to Windows instead of keeping them in the working set.
-        // SAFETY: trimming the working set of the current process has no preconditions.
-        unsafe {
-            let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
-        }
     }
 
     /// Keeps the pen, font and list state of the last capture for the next one.
@@ -699,17 +744,7 @@ pub fn run(paths: AppPaths, launch: Launch) -> Result<()> {
     }
 
     let cfg = paths.load_config();
-    let app = Rc::new(App {
-        hwnd: Cell::new(HWND::default()),
-        cfg: RefCell::new(cfg),
-        paths,
-        gfx: RefCell::new(None),
-        last: RefCell::new(None),
-        dialog_open: Cell::new(false),
-        modal: Cell::new(0),
-        jobs: Jobs::default(),
-        update: RefCell::new(update::UpdateState::default()),
-    });
+    let app = Rc::new(App::new(paths, cfg));
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
     let hwnd = create_main_window(Rc::as_ptr(&app), &names)?;
     app.hwnd.set(hwnd);
@@ -746,4 +781,66 @@ pub fn run(paths: AppPaths, launch: Launch) -> Result<()> {
     tray::remove(hwnd);
     APP.with(|a| *a.borrow_mut() = None);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, E_ACCESSDENIED};
+    use windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED;
+
+    #[test]
+    fn lost_target_reopens_the_frozen_image_on_a_new_device() -> Result<()> {
+        let app = App::new(AppPaths::resolve(None), Config::default());
+        let old = app.gfx()?;
+        let image = Image::new(1, 1, vec![10, 20, 30, 255]);
+        let origin = PointI::new(-500, 25);
+        let frame = Frame {
+            bitmap: old.bitmap_from_image(&image)?,
+            origin,
+        };
+        *app.last.borrow_mut() = Some(LastShot::Gpu(old.clone(), frame));
+        let mut attempts = 0;
+        app.open_with_retry(|app| {
+            attempts += 1;
+            if attempts == 1 {
+                return Err(windows::core::Error::from_hresult(D2DERR_RECREATE_TARGET))
+                    .context("cannot draw the overlay");
+            }
+            assert!(!Rc::ptr_eq(&old, &app.gfx()?));
+            let last = app.last.borrow();
+            let Some(LastShot::Cpu(saved, at)) = last.as_ref() else {
+                bail!("lost the frozen image");
+            };
+            assert_eq!(*at, origin);
+            assert_eq!(saved.bgra[..3], image.bgra[..3]);
+            Ok(())
+        })?;
+        assert_eq!(attempts, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn persistent_device_loss_is_bounded_and_other_errors_are_not_retried() {
+        for (code, expected) in [(DXGI_ERROR_DEVICE_REMOVED, 2), (E_ACCESSDENIED, 1)] {
+            let app = App::new(AppPaths::resolve(None), Config::default());
+            let mut attempts = 0;
+            let err = app
+                .open_with_retry(|app| {
+                    attempts += 1;
+                    app.gfx()?;
+                    Err(windows::core::Error::from_hresult(code).into())
+                })
+                .unwrap_err();
+            assert_eq!(
+                err.downcast_ref::<windows::core::Error>().unwrap().code(),
+                code
+            );
+            assert_eq!(attempts, expected);
+            assert_eq!(
+                app.gfx.borrow().is_none(),
+                code == DXGI_ERROR_DEVICE_REMOVED
+            );
+        }
+    }
 }

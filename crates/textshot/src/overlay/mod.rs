@@ -27,7 +27,9 @@ use textshot_core::layers::LayerButton;
 use textshot_core::pick::MoveDrag;
 use textshot_core::reshape::{self, ReshapeDrag};
 use windows::core::{w, BOOL, PCWSTR};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    D2DERR_RECREATE_TARGET, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Direct2D::{ID2D1Bitmap1, ID2D1Image};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, InvalidateRect, MonitorFromPoint, ValidateRect, HDC, HMONITOR,
@@ -49,7 +51,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-use crate::gfx::{Frame, Gfx, Surface};
+use crate::gfx::{graphics_loss, Frame, Gfx, Surface};
 use crate::image::Image;
 use crate::win::dialogs;
 use crate::win::util::loword;
@@ -80,7 +82,7 @@ pub struct ToolSettings {
     pub layers_open: bool,
 }
 
-pub type DoneFn = Box<dyn FnOnce(Outcome, ToolSettings)>;
+pub type DoneFn = Box<dyn FnOnce(Result<Outcome>, ToolSettings)>;
 
 struct Overlay {
     hwnd: HWND,
@@ -151,6 +153,7 @@ struct Step {
 enum End {
     Cancel,
     Action(CaptureAction),
+    Failed(anyhow::Error),
 }
 
 impl Step {
@@ -431,6 +434,28 @@ fn modifiers(include_shift: bool) -> Modifiers {
 }
 
 impl Overlay {
+    /// After the window is visible, recapturing would include the overlay itself. Rebuild
+    /// from the frozen bitmap and document instead, if the underlying device survived.
+    fn with_target_retry<T>(&mut self, mut draw: impl FnMut(&mut Self) -> Result<T>) -> Result<T> {
+        let error = match draw(self) {
+            Err(e) if graphics_loss(&e) == Some(D2DERR_RECREATE_TARGET) => e,
+            result => return result,
+        };
+        log::warn!("recreating the overlay target: {error:#}");
+        self.recreate_target()
+            .and_then(|()| draw(self))
+            .map_err(|e| error.context(format!("cannot recover the overlay: {e:#}")))
+    }
+
+    fn recreate_target(&mut self) -> Result<()> {
+        self.composite = None;
+        self.applied = 0;
+        self.stale = true;
+        self.surface.recreate_target(&self.gfx)?;
+        self.painter = Painter::new(&self.gfx, self.painter.scale)?;
+        Ok(())
+    }
+
     /// Brings `composite` up to date with the committed annotations.
     fn sync_composite(&mut self) -> Result<()> {
         if self.doc.is_empty() {
@@ -603,12 +628,9 @@ impl Overlay {
                 unsafe {
                     let _ = ValidateRect(Some(self.hwnd), None);
                 }
-                match self.render() {
+                match self.with_target_retry(Self::render) {
                     Ok(()) => Step::handled(0),
-                    Err(e) => {
-                        log::error!("drawing the overlay failed: {e:#}");
-                        Step::end(End::Cancel)
-                    }
+                    Err(e) => Step::end(End::Failed(e.context("cannot draw the overlay"))),
                 }
             }
             WM_ERASEBKGND => Step::handled(1),
@@ -837,14 +859,12 @@ fn finish(end: End) {
         return;
     };
     let outcome = match end {
-        End::Cancel => Outcome::Cancelled,
-        End::Action(action) => match overlay.export() {
-            Ok(image) => Outcome::Finished { action, image },
-            Err(e) => {
-                log::error!("cannot read the selection back: {e:#}");
-                Outcome::Cancelled
-            }
-        },
+        End::Cancel => Ok(Outcome::Cancelled),
+        End::Failed(e) => Err(e),
+        End::Action(action) => overlay
+            .with_target_retry(Overlay::export)
+            .context("cannot read the selection back")
+            .map(|image| Outcome::Finished { action, image }),
     };
     let settings = ToolSettings {
         pen: overlay.pen.clone(),
@@ -866,4 +886,60 @@ fn finish(end: End) {
 /// Whether an overlay is currently shown.
 pub fn is_open() -> bool {
     OVERLAY.with(|o| o.try_borrow().map_or(true, |o| o.is_some()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use textshot_core::annotation::Shape;
+    use textshot_core::geometry::RectF;
+
+    #[test]
+    fn lost_target_redraws_selection_and_annotations_from_the_frozen_frame() -> Result<()> {
+        let gfx = Rc::new(Gfx::new()?);
+        let shot = gfx.bitmap_from_image(&Image::new(128, 128, vec![255; 128 * 128 * 4]))?;
+        let origin = PointI::new(0, 0);
+        let size = (128, 128);
+        let hwnd = create_window(origin, size)?;
+        let mut overlay = build(
+            &gfx,
+            hwnd,
+            &shot,
+            origin,
+            size,
+            &Config::default(),
+            Box::new(|_, _| {}),
+        )?;
+        overlay.selection.set(RectI::from_size(10, 10, 80, 80));
+        overlay.doc.push(
+            Shape::Block(RectF::new(20.0, 20.0, 40.0, 40.0)),
+            Style {
+                color: Rgba::RED,
+                width: 1.0,
+            },
+        );
+        overlay.render()?;
+        let old_target = overlay.surface.target.clone();
+        let mut attempts = 0;
+        overlay.with_target_retry(|overlay| {
+            attempts += 1;
+            if attempts == 1 {
+                // Simulate an incomplete composite still marked up to date.
+                overlay.composite = Some(shot.clone());
+                return Err(windows::core::Error::from_hresult(D2DERR_RECREATE_TARGET).into());
+            }
+            overlay.render()
+        })?;
+        assert_eq!(attempts, 2);
+        assert_ne!(overlay.surface.target, old_target);
+        let image = overlay.export()?;
+        assert_eq!((image.width, image.height), (80, 80));
+        assert_eq!(&image.bgra[..3], &[255, 255, 255]);
+        let inside = (20 * 80 + 20) * 4;
+        assert_eq!(&image.bgra[inside..inside + 3], &[0, 0, 255]);
+        drop(overlay);
+        // SAFETY: this thread created the hidden window above.
+        unsafe { DestroyWindow(hwnd)? };
+        Ok(())
+    }
 }

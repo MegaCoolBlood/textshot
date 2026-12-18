@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use crate::gfx::{Frame, Gfx};
+use crate::gfx::{graphics_loss, Frame, Gfx};
 use crate::image::Image;
 use crate::win::duplication;
 use anyhow::{bail, Context, Result};
@@ -150,6 +150,8 @@ pub fn freeze(gfx: &Gfx) -> Result<Frame> {
             );
             Ok(Frame { bitmap, origin })
         }
+        // The GDI fallback would still upload to the lost device.
+        Err(e) if graphics_loss(&e).is_some() => Err(e),
         Err(e) => {
             log::info!("desktop duplication is not available ({e:#}), using GDI");
             let image = capture(screen)?;
