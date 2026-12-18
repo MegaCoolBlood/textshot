@@ -6,8 +6,8 @@ use std::mem::ManuallyDrop;
 use anyhow::{Context, Result};
 use textshot_core::color::Rgba;
 use textshot_core::geometry::{PointI, RectF, RectI};
-use windows::core::Interface;
-use windows::Win32::Foundation::{HMODULE, HWND};
+use windows::core::{Interface, HRESULT};
+use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HMODULE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_IGNORE, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_RECT_U, D2D_SIZE_U,
 };
@@ -33,11 +33,24 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1, DXGI_PRESENT, DXGI_SCALING_NONE,
+    IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1, DXGI_ERROR_DEVICE_HUNG,
+    DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_PRESENT, DXGI_SCALING_NONE,
     DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 
 use crate::image::Image;
+
+/// A lost Direct2D target or its underlying Direct3D device, even through `anyhow` context.
+pub fn graphics_loss(error: &anyhow::Error) -> Option<HRESULT> {
+    let code = error.downcast_ref::<windows::core::Error>()?.code();
+    match code {
+        D2DERR_RECREATE_TARGET
+        | DXGI_ERROR_DEVICE_REMOVED
+        | DXGI_ERROR_DEVICE_RESET
+        | DXGI_ERROR_DEVICE_HUNG => Some(code),
+        _ => None,
+    }
+}
 
 /// The frozen screen: a GPU bitmap whose top-left pixel lies at `origin` on the virtual screen.
 #[derive(Clone)]
@@ -54,7 +67,7 @@ impl Frame {
     }
 }
 
-/// Devices that live as long as the application (created at startup when `prewarm` is on).
+/// Devices shared across captures until released or lost.
 pub struct Gfx {
     device: ID3D11Device,
     factory: IDXGIFactory2,
@@ -254,19 +267,32 @@ impl Surface {
                 .factory
                 .CreateSwapChainForHwnd(&gfx.device, hwnd, &desc, None, None)
                 .context("cannot create the swap chain")?;
-            let surface: IDXGISurface = swap_chain.GetBuffer(0)?;
-            let target = gfx.dc.CreateBitmapFromDxgiSurface(
-                &surface,
-                Some(&bitmap_properties(
-                    D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-                )),
-            )?;
+            let target = Self::target_bitmap(gfx, &swap_chain)?;
             Ok(Surface {
                 swap_chain,
                 target,
                 presented: Cell::new(false),
             })
         }
+    }
+
+    fn target_bitmap(gfx: &Gfx, swap_chain: &IDXGISwapChain1) -> Result<ID2D1Bitmap1> {
+        // SAFETY: the swap chain was created on the device behind `gfx.dc`.
+        unsafe {
+            let surface: IDXGISurface = swap_chain.GetBuffer(0)?;
+            Ok(gfx.dc.CreateBitmapFromDxgiSurface(
+                &surface,
+                Some(&bitmap_properties(
+                    D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                )),
+            )?)
+        }
+    }
+
+    /// Rebinds the back buffer without creating a second flip chain for the same window.
+    pub fn recreate_target(&mut self, gfx: &Gfx) -> Result<()> {
+        self.target = Self::target_bitmap(gfx, &self.swap_chain)?;
+        Ok(())
     }
 
     /// The first frame is presented without waiting for the vertical blank: the window is not

@@ -66,7 +66,7 @@ pub struct Scene<'a> {
 pub struct Painter {
     brush: ID2D1SolidColorBrush,
     label_format: IDWriteTextFormat,
-    scale: f32,
+    pub(super) scale: f32,
     pub annot: Renderer,
     chrome: Chrome,
 }
