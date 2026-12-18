@@ -5,6 +5,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- TextShot retries once with fresh graphics devices if the capture or first frame fails with a lost Direct2D
+  target (`0x8899000C`) or a device reset. An open overlay tries to redraw the frozen screenshot and annotations
+  without capturing the desktop again.
+
 ## [1.1.1] - 2026-12-15
 
 ### Fixed

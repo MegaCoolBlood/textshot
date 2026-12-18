@@ -48,6 +48,11 @@ players) is black in either path.
 200 ms for the first one after start) and released after the overlay closes, and the working set is trimmed
 (1.7 MB right after a capture, 19 MB at the start). The last screenshot is then kept as CPU memory.
 
+If the graphics device or Direct2D target is lost while opening the overlay, TextShot discards the cached devices
+and retries once. It keeps the last screenshot in CPU memory if the old device can still read it back. An already
+visible overlay retries a lost target using the original GPU bitmap and annotations, never a new desktop capture.
+If the device itself is gone, the overlay closes and the next capture creates fresh devices.
+
 ## Measurements before the GPU capture (GDI only, debug build)
 
 | Step | Time |
